@@ -27,6 +27,36 @@ Local telemetry should work without a collector.
 The app always exposes Prometheus text metrics at `/metrics`,
 while OTLP push export stays disabled unless an OTLP endpoint is configured.
 
+## Planning
+
+When Plan Mode is active or when creating or adjusting an implementation plan,
+read and follow `.agents/skills/plan-workflow/SKILL.md`.
+
+## Agent Commands and Rules
+
+Reusable command prompts live in [`.agents/commands/`](.agents/commands/)
+and scoped rules live in [`.agents/rules/`](.agents/rules/).
+`.claude/commands`, `.cursor/commands`, and `.opencode/commands` link to `.agents/commands/`.
+Each `.agents/skills/<name>/SKILL.md` links to `.agents/commands/<name>.md`,
+so agents that discover slash commands as skills can use them.
+`.claude/rules` links to `.agents/rules/`,
+the `.mdc` files in `.cursor/rules/` link to its files because Cursor reads only `.mdc` rules there,
+and `opencode.json` loads them as opencode instructions.
+`CLAUDE.md` is a symlink to `AGENTS.md`.
+Edit only the canonical files in `.agents/` and `AGENTS.md`.
+
+- `/all-checks [check-only] [coverage] [docker] [routes]` runs the applicable verification suite
+  and fixes found issues by default. Add `check-only` to report without applying fixes.
+- `/code-review [changes|base=<ref>] [focus]` reviews current project code without editing.
+- `/guidelines-review [changes|path] [check-only]` applies small,
+  behavior-preserving organization and style fixes.
+- `/plan-workflow [goal or plan to adjust]` creates or adjusts an implementation plan.
+  The plan includes commit, test, guideline, and verification steps.
+- `/update-deps [dependency|all] [version] [check-only]` updates dependencies
+  and adapts the code to their release notes.
+- `/commit` splits completed work into logical commits using
+  [`.agents/rules/commit-messages.md`](.agents/rules/commit-messages.md).
+
 ## Build and Test Commands
 
 After making code changes, always run:
@@ -73,12 +103,13 @@ cargo test --test mcp
 
 All Rust source files should be organised in this order:
 
-1. Structs (public before private)
-2. Enums (public before private)
-3. Trait implementations and impl blocks (in the order structs/enums are defined)
-4. Public functions
-5. Private functions
-6. Tests module
+1. Module-level constants and statics
+2. Structs (public before private)
+3. Enums (public before private)
+4. Trait implementations and impl blocks (in the order structs/enums are defined)
+5. Public functions
+6. Private functions
+7. Tests module
 
 Within implementation blocks:
 
@@ -173,6 +204,7 @@ and new routes need to be registered in `ApiDoc` so the OpenAPI spec test covers
 
 ```text
 axum-example/
+├── .agents/                # agent commands, rules, and skill links
 ├── Cargo.toml              # crate manifest, dependencies, lint settings
 ├── Cargo.lock              # locked Rust dependency graph
 ├── build.rs                # compile-time version/build metadata exporter
