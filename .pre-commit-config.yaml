@@ -36,6 +36,20 @@ repos:
 
   - repo: local
     hooks:
+      - id: shfmt
+        name: shfmt
+        entry: shfmt -w
+        language: system
+        types: [shell]
+        priority: 1
+
+      - id: shellcheck
+        name: ShellCheck
+        entry: shellcheck -x
+        language: system
+        types: [shell]
+        priority: 2
+
       - id: rust-fmt
         name: cargo fmt
         description: Run cargo fmt on files included in the commit.

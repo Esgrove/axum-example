@@ -74,6 +74,7 @@ cargo llvm-cov --all-targets
 ```
 
 These commands are also represented in `.pre-commit-config.yaml` for `prek` / `pre-commit`.
+The hooks also format shell scripts with `shfmt` and lint them with `shellcheck -x`.
 It is faster to run the Cargo commands directly while iterating.
 
 ### Other useful commands

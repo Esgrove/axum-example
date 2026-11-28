@@ -1,8 +1,8 @@
-#!/bin/bash
+# shellcheck shell=bash
 set -eo pipefail
 
 # Get absolute path to repo root
-REPO_ROOT=$(git rev-parse --show-toplevel || (cd "$(dirname "${BASH_SOURCE[0]}")" && pwd))
+REPO_ROOT=$(git rev-parse --show-toplevel || (cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) )
 export REPO_ROOT
 
 # Check platform.
@@ -69,6 +69,7 @@ print_error_and_exit() {
 }
 
 # Print usage and exit the program. An optional error message can be given as well.
+# shellcheck disable=SC2120 # The message and exit code arguments are optional.
 print_usage_and_exit() {
     if [ $# -eq 1 ]; then
         print_red "ERROR: $1"
