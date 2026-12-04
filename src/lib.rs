@@ -1,27 +1,34 @@
 //! Axum API example library.
 //!
 //! The binary owns CLI parsing and process startup.
-//! This library exposes the service modules used by the binary and the integration tests in `tests/`.
+//! Implementation modules remain private, and this crate root re-exports only
+//! the deliberate public contract needed by the binary, integration tests, and doctests.
 
-pub mod classification;
-pub mod config;
-pub mod errors;
 pub mod logging;
-pub mod mcp;
-pub mod middleware;
-pub mod openapi;
-pub mod rate_limit;
-pub mod router;
-pub mod routing;
-pub mod schemas;
-pub mod state;
-pub mod status;
-pub mod telemetry;
-pub mod types;
 pub mod utils;
 pub mod version;
 
-pub use config::Config;
+mod classification;
+mod config;
+mod errors;
+mod mcp;
+mod middleware;
+mod openapi;
+mod rate_limit;
+mod router;
+mod routing;
+mod schemas;
+mod state;
+mod status;
+mod telemetry;
+mod types;
+
+pub use config::{Config, RateLimitConfig};
+pub use errors::ConfigError;
+pub use openapi::ApiDoc;
 pub use router::{build_router, build_router_with_mcp};
+pub use schemas::{ItemListResponse, VERSION_INFO};
 pub use state::{AppState, SharedState};
-pub use types::{Environment, LogLevel};
+pub use status::REPORTED_ENV_VARS;
+pub use telemetry::Telemetry;
+pub use types::{Environment, LogFormat, LogLevel};

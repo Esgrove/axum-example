@@ -13,10 +13,10 @@ use clap::Parser;
 use tokio::sync::oneshot;
 
 use axum_example::logging::{initialize_logging, log_error, log_info, log_warn};
-use axum_example::schemas::VERSION_INFO;
-use axum_example::telemetry::Telemetry;
 use axum_example::utils::{self, get_address};
-use axum_example::{AppState, Config, LogLevel, build_router_with_mcp, version};
+use axum_example::{
+    AppState, Config, Environment, LogFormat, LogLevel, Telemetry, VERSION_INFO, build_router_with_mcp, version,
+};
 
 /// Maximum time to wait for in-flight HTTP requests to drain after a shutdown signal.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -24,8 +24,8 @@ const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 // Command-line arguments.
 // Clap would show a doc comment here as the `--help` description instead of the package description,
 // so this is a plain comment.
-// The `host` and `port` arguments also read the `HOST` and `PORT` environment variables,
-// so containers can set the listen address without CLI flags.
+// The `host`, `port`, and `log_format` arguments also read environment variables,
+// so containers can configure the service without CLI flags.
 #[derive(Parser)]
 #[command(author, about, arg_required_else_help = false, disable_version_flag = true)]
 struct Args {
@@ -37,6 +37,10 @@ struct Args {
     #[arg(short, long, value_enum, value_name = "LEVEL", default_value = "info")]
     log: Option<LogLevel>,
 
+    /// Log output format (`pretty` or `json`). Defaults to `pretty` in local and `json` elsewhere.
+    #[arg(long, value_enum, value_name = "FORMAT", env = "LOG_FORMAT")]
+    log_format: Option<LogFormat>,
+
     /// TCP port number to listen on.
     #[arg(short, long, value_name = "PORT", default_value_t = 3000, env = "PORT")]
     port: u16,
@@ -45,6 +49,19 @@ struct Args {
     // Custom version flag instead of the clap default, so the output format stays under our control.
     #[arg(short, long, help = "Print version info and exit")]
     version: bool,
+}
+
+impl Args {
+    /// Resolve effective log format from explicit CLI/env override or runtime environment default.
+    const fn resolve_log_format(&self, environment: Option<Environment>) -> LogFormat {
+        match self.log_format {
+            Some(format) => format,
+            None => match environment {
+                Some(env) => LogFormat::default_for(env),
+                None => LogFormat::Json,
+            },
+        }
+    }
 }
 
 #[tokio::main]
@@ -56,15 +73,15 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Load configuration before logging, because the environment decides the log format.
+    // Load configuration before logging, because the environment decides the default log format.
     // A config error is still logged, using the JSON format that deployed environments expect.
     let config = Config::from_env();
-    let use_json_logging = config.as_ref().map_or(true, |config| !config.env.is_local());
-    initialize_logging(args.log, use_json_logging);
+    let log_format = args.resolve_log_format(config.as_ref().ok().map(|cfg| cfg.env));
+    initialize_logging(args.log, log_format)?;
     let config = config.inspect_err(|err| log_error!(error = %err, "failed to load configuration"))?;
 
     log_info!("Starting {} {}", version::PACKAGE_NAME, config.env);
-    if use_json_logging {
+    if log_format == LogFormat::Json {
         log_info!("{}", VERSION_INFO);
     } else {
         log_info!("{}", VERSION_INFO.to_string_pretty());
@@ -143,6 +160,29 @@ mod tests {
     }
 
     #[test]
+    fn log_format_override_takes_precedence_over_environment_default() {
+        let default_args = parse(&["axum-example"]);
+        assert_eq!(
+            default_args.resolve_log_format(Some(Environment::Local)),
+            LogFormat::Pretty
+        );
+        assert_eq!(
+            default_args.resolve_log_format(Some(Environment::Production)),
+            LogFormat::Json
+        );
+        assert_eq!(default_args.resolve_log_format(None), LogFormat::Json);
+
+        let json_args = parse(&["axum-example", "--log-format", "json"]);
+        assert_eq!(json_args.resolve_log_format(Some(Environment::Local)), LogFormat::Json);
+
+        let pretty_args = parse(&["axum-example", "--log-format", "pretty"]);
+        assert_eq!(
+            pretty_args.resolve_log_format(Some(Environment::Production)),
+            LogFormat::Pretty
+        );
+    }
+
+    #[test]
     fn explicit_host_and_port_flags_are_parsed() {
         let args = parse(&["axum-example", "--host", "127.0.0.1", "--port", "7000"]);
         assert_eq!(args.host.as_deref(), Some("127.0.0.1"));
@@ -160,6 +200,7 @@ mod tests {
     fn invalid_values_are_rejected() {
         assert!(Args::try_parse_from(["axum-example", "--port", "not-a-number"]).is_err());
         assert!(Args::try_parse_from(["axum-example", "--log", "verbose"]).is_err());
+        assert!(Args::try_parse_from(["axum-example", "--log-format", "yaml"]).is_err());
         assert!(Args::try_parse_from(["axum-example", "--frobnicate"]).is_err());
     }
 }

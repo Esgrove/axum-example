@@ -14,8 +14,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 
-use axum_example::Config;
-use axum_example::config::RateLimitConfig;
+use axum_example::{Config, RateLimitConfig};
 
 use helpers::TestApp;
 

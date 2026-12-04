@@ -141,7 +141,7 @@ pub async fn request_telemetry_middleware(
 ///
 /// Client-supplied ids are kept when they are short, printable header values,
 /// so callers can correlate their own logs with this service.
-pub(crate) fn ensure_request_id(request: &mut Request) -> HeaderValue {
+pub fn ensure_request_id(request: &mut Request) -> HeaderValue {
     if let Some(existing) = request.headers().get(&REQUEST_ID_HEADER)
         && let Ok(text) = existing.to_str()
         && !text.is_empty()

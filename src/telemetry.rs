@@ -417,7 +417,7 @@ fn completed_request_attributes(route: &'static str, method: &str, status: u16) 
 }
 
 #[cfg(test)]
-pub(crate) mod test_support {
+pub mod test_support {
     use super::*;
 
     use opentelemetry_sdk::metrics::data::{AggregatedMetrics, Metric, MetricData, ResourceMetrics, ScopeMetrics};

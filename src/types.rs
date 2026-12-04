@@ -23,6 +23,19 @@ pub const ITEM_ID_RANGE: RangeInclusive<u64> = 1000..=9999;
 /// Header carrying the admin API key.
 pub const API_KEY_HEADER: &str = "api-key";
 
+/// Environment variable selecting the log output format (`pretty` or `json`).
+pub const LOG_FORMAT_ENV_VAR: &str = "LOG_FORMAT";
+
+/// Log output format.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, EnumString, Display)]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
+pub enum LogFormat {
+    /// Human-readable colored output for local terminals.
+    Pretty,
+    /// Structured JSON lines for log aggregators.
+    Json,
+}
+
 /// Logging level CLI parameter.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LogLevel {
@@ -92,6 +105,18 @@ impl Item {
     pub fn new_with_random_id(name: String) -> Self {
         let id: u64 = rand::rng().random_range(ITEM_ID_RANGE);
         Self { id, name }
+    }
+}
+
+impl LogFormat {
+    /// Choose the default log format for a runtime environment.
+    #[must_use]
+    pub const fn default_for(environment: Environment) -> Self {
+        if environment.is_local() {
+            Self::Pretty
+        } else {
+            Self::Json
+        }
     }
 }
 
@@ -172,6 +197,16 @@ mod tests {
         assert_eq!(LogLevel::Info.to_filter(), LevelFilter::INFO);
         assert_eq!(LogLevel::Warn.to_filter(), LevelFilter::WARN);
         assert_eq!(LogLevel::Error.to_filter(), LevelFilter::ERROR);
+    }
+
+    #[test]
+    fn log_format_parses_case_insensitively_and_defaults_by_environment() {
+        assert_eq!("pretty".parse::<LogFormat>().unwrap(), LogFormat::Pretty);
+        assert_eq!("JSON".parse::<LogFormat>().unwrap(), LogFormat::Json);
+        assert!("xml".parse::<LogFormat>().is_err());
+        assert_eq!(LogFormat::default_for(Environment::Local), LogFormat::Pretty);
+        assert_eq!(LogFormat::default_for(Environment::Production), LogFormat::Json);
+        assert_eq!(LogFormat::default_for(Environment::Development), LogFormat::Json);
     }
 
     #[test]

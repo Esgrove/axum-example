@@ -221,7 +221,7 @@ async fn path_traversal_in_item_names_is_rejected() {
 #[tokio::test]
 async fn tool_calls_share_the_rate_limiter_with_http_traffic() {
     let app = TestApp::with_config(axum_example::Config {
-        rate_limit: axum_example::config::RateLimitConfig {
+        rate_limit: axum_example::RateLimitConfig {
             enabled: true,
             max_requests: 1,
             window: std::time::Duration::from_mins(1),

@@ -28,6 +28,7 @@ pub const ROUTE_LABELS: &[&str] = &[
 pub const UNMATCHED_ROUTE: &str = "unmatched";
 
 /// Bounded rate-limit area labels.
+#[cfg(test)]
 pub const RATE_LIMIT_AREAS: &[&str] = &["admin", "mcp", "public"];
 
 /// Generic operational HTTP failure category for error metrics and logs.
@@ -129,6 +130,7 @@ mod tests {
 
     #[test]
     fn rate_limit_area_uses_whole_segment_matching() {
+        assert_eq!(RATE_LIMIT_AREAS, &["admin", "mcp", "public"]);
         assert_eq!(classify_rate_limit_area("/admin"), "admin");
         assert_eq!(classify_rate_limit_area("/admin/clear_items"), "admin");
         assert_eq!(classify_rate_limit_area("/administrator"), "public");

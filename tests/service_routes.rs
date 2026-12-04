@@ -12,9 +12,7 @@ mod helpers;
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use axum_example::openapi::ApiDoc;
-use axum_example::status::REPORTED_ENV_VARS;
-use axum_example::{Config, Environment, version};
+use axum_example::{ApiDoc, Config, Environment, REPORTED_ENV_VARS, version};
 use utoipa::OpenApi;
 
 use helpers::TestApp;

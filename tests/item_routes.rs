@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use serde_json::json;
 
-use axum_example::schemas::ItemListResponse;
+use axum_example::ItemListResponse;
 
 use helpers::TestApp;
 
