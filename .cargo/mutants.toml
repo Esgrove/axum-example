@@ -1,0 +1,30 @@
+# Mutation testing configuration for `axum-example`.
+# See https://mutants.rs/config.html for supported options.
+
+# Run each mutant under cargo-nextest for fail-fast execution and per-test timeouts.
+test_tool = "nextest"
+
+# Ignore rustc warnings inside mutated copies so unused variables do not produce unviable mutants.
+cap_lints = true
+
+# `build.rs` falls back to "unknown" when Git metadata is absent, so copying `.git` is unnecessary.
+copy_vcs = false
+
+# Provide a reasonable lower bound on per-mutant test timeouts even on fast machines.
+minimum_test_timeout = 30
+
+# Exclude fuzz-harness facades, process bootstrap, logging macros, and static OpenAPI/version glue.
+exclude_globs = [
+    "src/fuzz_support.rs",
+    "src/logging.rs",
+    "src/main.rs",
+    "src/openapi.rs",
+    "src/version.rs",
+]
+
+# Skip Debug/Display formatters and log-only emitters.
+exclude_re = [
+    "::fmt -> ",
+    "replace log_[a-z_]+ with \\(\\)",
+    " in log_[a-z_]+$",
+]

@@ -12,5 +12,15 @@ target/
 # MSVC Windows builds of rustc generate these, which store debugging information
 *.pdb
 
+# Mutation testing and coverage artifacts
+mutants.out*
+lcov.info
+
+# Local environment and log files
+.env
+.env.*
+*.log
+.DS_Store
+
 ## Other
 response.json
