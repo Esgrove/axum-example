@@ -1,0 +1,47 @@
+[package]
+name = "axum-example-fuzz"
+description = "Coverage-guided fuzz targets for axum-example"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# The fuzz crate needs the nightly toolchain and sanitizer flags,
+# so it is its own workspace and stays out of the stable crate builds.
+[workspace]
+members = ["."]
+
+[dependencies]
+arbitrary = { version = "1.5.0", features = ["derive"] }
+axum-example = { path = "..", features = ["fuzzing"] }
+libfuzzer-sys = "0.4.13"
+
+[[bin]]
+name = "config_and_utils"
+path = "fuzz_targets/config_and_utils.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "route_and_rate_limit"
+path = "fuzz_targets/route_and_rate_limit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_validation"
+path = "fuzz_targets/mcp_validation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "schemas_and_items"
+path = "fuzz_targets/schemas_and_items.rs"
+test = false
+doc = false
+bench = false

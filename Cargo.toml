@@ -10,6 +10,11 @@ repository = "https://github.com/Esgrove/rust-axum-example"
 # Remember to update the Dockerfile too if this changes.
 rust-version = "1.99"
 
+[features]
+# Expose internal fuzzing entrypoints for the standalone `fuzz/` workspace.
+# Disabled in default production and test builds to keep the public library API narrow.
+fuzzing = []
+
 [lib]
 name = "axum_example"
 path = "src/lib.rs"

@@ -197,6 +197,38 @@ pub async fn rate_limit_middleware(State(state): State<SharedState>, request: Re
     response
 }
 
+/// Drive a bounded sequence of sliding-window rate-limiter checks and header formatting for fuzzing.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_rate_limiter_sequence(max_requests: u8, window_ms: u16, max_buckets: u8, steps: &[(u8, u16)]) {
+    let limit = usize::from(max_requests).max(1);
+    let window = Duration::from_millis(u64::from(window_ms).max(1));
+    let bucket_cap = usize::from(max_buckets).max(1);
+    let limiter = RateLimiter::with_max_client_buckets(
+        RateLimitConfig {
+            enabled: true,
+            max_requests: limit,
+            window,
+        },
+        bucket_cap,
+    );
+
+    let origin = Instant::now();
+    let mut elapsed_ms = 0_u64;
+    let mut headers = axum::http::HeaderMap::new();
+    for &(client_id, delta_ms) in steps.iter().take(64) {
+        elapsed_ms = elapsed_ms.saturating_add(u64::from(delta_ms));
+        let Some(now) = origin.checked_add(Duration::from_millis(elapsed_ms)) else {
+            break;
+        };
+        let key = format!("c-{}", client_id % 16);
+        let decision = limiter.check(&key, now);
+        assert!(decision.remaining <= limit);
+        assert!(limiter.tracked_clients() <= bucket_cap);
+        let _ = helpers::ceiling_seconds(decision.reset_after);
+        insert_rate_limit_headers(&mut headers, decision);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,6 +8,10 @@ pub mod logging;
 pub mod utils;
 pub mod version;
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzz_support;
+
 mod classification;
 mod config;
 mod errors;

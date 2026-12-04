@@ -28,7 +28,7 @@ pub const ROUTE_LABELS: &[&str] = &[
 pub const UNMATCHED_ROUTE: &str = "unmatched";
 
 /// Bounded rate-limit area labels.
-#[cfg(test)]
+#[cfg(any(test, feature = "fuzzing"))]
 pub const RATE_LIMIT_AREAS: &[&str] = &["admin", "mcp", "public"];
 
 /// Generic operational HTTP failure category for error metrics and logs.

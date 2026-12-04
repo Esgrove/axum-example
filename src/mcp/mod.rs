@@ -312,6 +312,46 @@ impl ServerHandler for ExampleMcpServer {
     }
 }
 
+/// Exercise MCP path validation and internal request header filtering on fuzz inputs.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_mcp_validation(
+    path_component: &str,
+    field_name: &str,
+    method_selector: u8,
+    headers: BTreeMap<String, String>,
+    raw_json_body: &str,
+) {
+    let normalised = helpers::normalise_path_component(path_component, field_name);
+    if let Ok(cleaned) = &normalised {
+        assert_ne!(cleaned, "");
+        assert!(!cleaned.contains(['/', '\\', '?', '#', '%']));
+        assert!(!cleaned.chars().any(|ch| ch.is_control() || ch.is_whitespace()));
+    }
+
+    let method = match method_selector % 4 {
+        0 => schemas::HttpMethod::Get,
+        1 => schemas::HttpMethod::Post,
+        2 => schemas::HttpMethod::Put,
+        _ => schemas::HttpMethod::Delete,
+    };
+    let parsed_body = serde_json::from_str::<serde_json::Value>(raw_json_body).ok();
+    let uri = normalised.map_or_else(|_| "/items".to_string(), |segment| format!("/items/{segment}"));
+    if let Ok(request) = helpers::build_internal_request(method, &uri, headers, None, None, parsed_body) {
+        assert!(request.headers().get("authorization").is_none());
+        assert!(request.headers().get("cookie").is_none());
+        assert!(request.headers().get("x-forwarded-for").is_none());
+    }
+}
+
+/// Exercise MCP parameter schema deserialization on arbitrary JSON text.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_mcp_schemas(raw_json: &str) {
+    let _ = serde_json::from_str::<schemas::ListItemsParams>(raw_json);
+    let _ = serde_json::from_str::<schemas::ItemNameParams>(raw_json);
+    let _ = serde_json::from_str::<schemas::ItemParams>(raw_json);
+    let _ = serde_json::from_str::<schemas::DeleteItemParams>(raw_json);
+}
+
 /// Build the `/mcp` route tree around the shared state.
 pub fn router(shared_state: &SharedState) -> axum::Router {
     // Assemble the internal-dispatch router once and clone it into each per-request server instance.
