@@ -71,7 +71,8 @@ async fn main() -> Result<()> {
 
 /// Build the application state and router, bind the listener, and serve until shutdown.
 async fn run_server(config: Config, address: SocketAddr, startup_started_at: Instant) -> Result<()> {
-    let telemetry = Telemetry::from_env().inspect_err(|err| log_error!(error = %err, "failed to start telemetry"))?;
+    let telemetry =
+        Telemetry::from_env(config.env).inspect_err(|err| log_error!(error = %err, "failed to start telemetry"))?;
     let shared_state = Arc::new(AppState::new_with_telemetry(config, telemetry));
     let app = build_router_with_mcp(&shared_state);
 
@@ -89,7 +90,9 @@ async fn run_server(config: Config, address: SocketAddr, startup_started_at: Ins
         })
         .await;
 
-    shared_state.telemetry.shutdown();
+    if let Err(error) = shared_state.telemetry.shutdown().await {
+        log_error!(%error, "failed to shut down OpenTelemetry metrics provider");
+    }
     match &server_result {
         Ok(()) => log_info!("Server shut down"),
         Err(error) => log_error!(error = %error, "Server stopped with error"),

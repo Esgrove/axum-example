@@ -3,6 +3,7 @@
 //! The binary owns CLI parsing and process startup.
 //! This library exposes the service modules used by the binary and the integration tests in `tests/`.
 
+pub mod classification;
 pub mod config;
 pub mod errors;
 pub mod logging;

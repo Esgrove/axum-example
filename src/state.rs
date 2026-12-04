@@ -69,7 +69,7 @@ impl AppState {
     /// Returns an error when configuration parsing or telemetry initialization fails.
     pub fn new_from_env() -> anyhow::Result<SharedState> {
         let config = Config::from_env()?;
-        let telemetry = Telemetry::from_env()?;
+        let telemetry = Telemetry::from_env(config.env)?;
         Ok(Arc::new(Self::new_with_telemetry(config, telemetry)))
     }
 }

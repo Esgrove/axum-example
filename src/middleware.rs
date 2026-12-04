@@ -3,11 +3,11 @@
 //! Wraps each routed request and:
 //!
 //! 1. Propagates an `x-request-id` header, generating one when the client did not send it.
-//! 2. Acquires an [`InProgressGuard`], which records the request start
-//!    and releases the in-flight slot when dropped, even if the request future is cancelled.
+//! 2. Acquires an [`InProgressGuard`], which records the request start, tracks cancellation,
+//!    and releases the per-route in-flight slot when dropped.
 //! 3. Records completion metrics and writes one structured completion log line.
 //!
-//! Route labels come from Axum's matched route pattern,
+//! Route labels are classified into a finite set from Axum's matched route pattern
 //! so metrics never use high-cardinality raw URLs.
 
 use std::time::Instant;
@@ -18,10 +18,11 @@ use axum::middleware::Next;
 use axum::response::Response;
 use rand::RngExt;
 
+use crate::classification::{ErrorKind, classify_route};
 use crate::logging::{log_info, log_warn};
 use crate::state::SharedState;
 use crate::telemetry::CompletedRequestMetric;
-use crate::utils::{duration_millis, truncate_at_char_boundary};
+use crate::utils::duration_millis;
 
 /// Header used to correlate a request across services and log lines.
 pub static REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
@@ -29,43 +30,49 @@ pub static REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id
 /// Longest accepted client-supplied request id, in bytes.
 const MAX_REQUEST_ID_LEN: usize = 128;
 
-/// Route label used when no route matched.
-const UNMATCHED_ROUTE: &str = "unmatched";
-
 /// Owns one in-flight request slot.
 ///
 /// [`InProgressGuard::acquire`] records the request start and returns the guard,
 /// so an increment can never be separated from the release that balances it.
 /// Axum drops the middleware future without completing it when the client disconnects,
 /// which would leak the in-flight gauge if the decrement lived on the normal completion path.
-/// The drop guard releases the slot exactly once,
-/// whether the request completes, panics, or is cancelled.
+/// The drop guard records cancellation if [`InProgressGuard::mark_completed`] was never called
+/// and releases the slot exactly once.
 struct InProgressGuard {
     state: SharedState,
-    route: String,
+    route: &'static str,
     method: String,
+    completed: bool,
 }
 
 impl InProgressGuard {
     /// Record a request starting and acquire its in-flight slot.
-    fn acquire(state: SharedState, route: String, method: String) -> Self {
-        let in_progress = state.status.record_request_started();
-        state
-            .telemetry
-            .metrics()
-            .record_request_started(&route, &method, in_progress);
-        Self { state, route, method }
+    fn acquire(state: SharedState, route: &'static str, method: String) -> Self {
+        let _in_progress = state.status.record_request_started();
+        state.telemetry.metrics().record_request_started(route, &method);
+        Self {
+            state,
+            route,
+            method,
+            completed: false,
+        }
+    }
+
+    /// Mark the request as having produced an HTTP response so drop does not count it as cancelled.
+    const fn mark_completed(&mut self) {
+        self.completed = true;
     }
 }
 
 impl Drop for InProgressGuard {
-    /// Release the in-flight slot and publish the updated gauge.
+    /// Record cancellation if unfinished and release the per-route in-flight slot.
     fn drop(&mut self) {
-        let in_progress = self.state.status.record_request_settled();
-        self.state
-            .telemetry
-            .metrics()
-            .record_in_progress(&self.route, &self.method, in_progress);
+        let metrics = self.state.telemetry.metrics();
+        if !self.completed {
+            metrics.record_request_cancelled(self.route, &self.method);
+        }
+        let _in_progress = self.state.status.record_request_settled();
+        metrics.record_request_settled(self.route);
     }
 }
 
@@ -75,33 +82,34 @@ pub async fn request_telemetry_middleware(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map_or(UNMATCHED_ROUTE, MatchedPath::as_str)
-        .to_string();
+    let route = request.extensions().get::<MatchedPath>().map_or_else(
+        || classify_route(request.uri().path()),
+        |matched| classify_route(matched.as_str()),
+    );
     let method = request.method().as_str().to_string();
-    let path = request.uri().path().to_string();
     let request_id = ensure_request_id(&mut request);
 
-    let guard = InProgressGuard::acquire(state.clone(), route, method);
+    let mut guard = InProgressGuard::acquire(state.clone(), route, method);
     let start = Instant::now();
 
     let mut response = next.run(request).await;
+    guard.mark_completed();
 
     let latency = start.elapsed();
     let status = response.status();
-    if status.is_client_error() || status.is_server_error() {
+    let error = ErrorKind::from_status(status.as_u16());
+    if error.is_some() {
         state.status.record_error();
     }
     state
         .telemetry
         .metrics()
         .record_request_completed(CompletedRequestMetric {
-            route: &guard.route,
+            route: guard.route,
             method: &guard.method,
             status: status.as_u16(),
             latency,
+            error,
         });
 
     let latency_ms = duration_millis(latency);
@@ -109,8 +117,7 @@ pub async fn request_telemetry_middleware(
         log_warn!(
             request_id = %request_id.to_str().unwrap_or_default(),
             method = %guard.method,
-            route = %guard.route,
-            path = %path,
+            route = guard.route,
             status = status.as_u16(),
             latency_ms,
             "request failed"
@@ -119,8 +126,7 @@ pub async fn request_telemetry_middleware(
         log_info!(
             request_id = %request_id.to_str().unwrap_or_default(),
             method = %guard.method,
-            route = %guard.route,
-            path = %path,
+            route = guard.route,
             status = status.as_u16(),
             latency_ms,
             "request completed"
@@ -135,7 +141,7 @@ pub async fn request_telemetry_middleware(
 ///
 /// Client-supplied ids are kept when they are short, printable header values,
 /// so callers can correlate their own logs with this service.
-fn ensure_request_id(request: &mut Request) -> HeaderValue {
+pub(crate) fn ensure_request_id(request: &mut Request) -> HeaderValue {
     if let Some(existing) = request.headers().get(&REQUEST_ID_HEADER)
         && let Ok(text) = existing.to_str()
         && !text.is_empty()
@@ -154,14 +160,15 @@ fn ensure_request_id(request: &mut Request) -> HeaderValue {
 /// Generate a random 128-bit request id as 32 lowercase hex characters.
 fn generate_request_id() -> HeaderValue {
     let value: u128 = rand::rng().random();
-    let text = truncate_at_char_boundary(&format!("{value:032x}"), 32, "");
-    HeaderValue::from_str(&text).unwrap_or_else(|_| HeaderValue::from_static("unknown"))
+    HeaderValue::from_str(&format!("{value:032x}")).unwrap_or_else(|_| HeaderValue::from_static("unknown"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use axum::Router;
@@ -171,6 +178,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::state::AppState;
+    use crate::telemetry::test_support::{metric_named, metrics_named, route_gauge_values, test_telemetry};
 
     #[test]
     fn generated_request_ids_are_hex_and_unique() {
@@ -199,11 +207,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelled_request_releases_in_flight_counter() {
-        let state = AppState::new_shared(crate::config::Config::default());
+    async fn cancelled_request_records_cancellation_and_releases_in_flight_gauge() {
+        let (telemetry, exporter) = test_telemetry();
+        let state = Arc::new(AppState::new_with_telemetry(
+            crate::config::Config::default(),
+            telemetry,
+        ));
         let app = Router::new()
             .route(
-                "/slow",
+                "/health",
                 get(|| async {
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     "done"
@@ -211,12 +223,21 @@ mod tests {
             )
             .layer(from_fn_with_state(state.clone(), request_telemetry_middleware));
 
-        let request = Request::builder().uri("/slow").body(Body::empty()).unwrap();
+        let request = Request::builder().uri("/health").body(Body::empty()).unwrap();
         let result = tokio::time::timeout(Duration::from_millis(20), app.oneshot(request)).await;
         assert!(result.is_err(), "request should still be running when cancelled");
 
         let counters = state.status.counters();
         assert_eq!(counters.total, 1);
         assert_eq!(counters.in_progress, 0, "drop guard must release the slot");
+
+        state.telemetry.shutdown().await.expect("flush telemetry");
+        let resource_metrics = exporter.get_finished_metrics().expect("exported metrics");
+        assert!(
+            !metrics_named(&resource_metrics, "axum_example_http_requests_cancelled_total").is_empty(),
+            "cancelled request must increment cancellation counter"
+        );
+        let gauge = metric_named(&resource_metrics, "axum_example_http_in_progress_requests");
+        assert_eq!(route_gauge_values(gauge), BTreeMap::from([("/health".to_string(), 0)]));
     }
 }

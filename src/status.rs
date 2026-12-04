@@ -36,6 +36,7 @@ pub const REPORTED_ENV_VARS: &[&str] = &[
     RATE_LIMIT_DISABLED_ENV_VAR,
     REQUEST_TIMEOUT_SECONDS_ENV_VAR,
     crate::telemetry::OTEL_EXPORTER_OTLP_ENDPOINT_ENV_VAR,
+    crate::telemetry::OTEL_EXPORTER_OTLP_METRICS_ENDPOINT_ENV_VAR,
 ];
 
 /// Process-wide status tracker.
