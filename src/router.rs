@@ -39,12 +39,11 @@ use crate::state::SharedState;
 /// - Docs UIs and the raw spec, mounted only outside production.
 /// - A JSON 404 fallback for any unmatched path.
 pub fn build_router(shared_state: &SharedState) -> Router {
-    let router = add_shared_middleware(base_routes(), shared_state);
+    let mut router = base_routes();
     if shared_state.config.docs_enabled() {
-        add_docs_routes(router)
-    } else {
-        router
+        router = add_docs_routes(router);
     }
+    add_shared_middleware(router, shared_state)
 }
 
 /// Build the public router with the embedded MCP server mounted at `/mcp`.
@@ -81,10 +80,9 @@ fn add_shared_middleware(router: Router<SharedState>, shared_state: &SharedState
     //   so the service logs them itself.
     //   On a platform that already logs requests, pass `()` to `on_response` and `on_failure`,
     //   and rely on the structured completion log from the telemetry middleware instead.
-    // - `rate_limit_middleware` runs before the telemetry middleware,
-    //   so a request rejected locally with `429` skips the request bookkeeping.
-    //   The limiter records its own rejection metric.
-    // - `request_telemetry_middleware` records metrics, the in-flight gauge, and the completion log.
+    // - `request_telemetry_middleware` wraps the limiter and docs routes so every response,
+    //   including local `429` rejections, receives `x-request-id`, logs, and telemetry.
+    // - `rate_limit_middleware` runs inside telemetry so rejected traffic is still observed.
     // - `TimeoutLayer` is innermost, so a timed-out request is still logged and counted as a 503.
     router
         .fallback(not_found)
@@ -96,11 +94,11 @@ fn add_shared_middleware(router: Router<SharedState>, shared_state: &SharedState
                         .on_response(DefaultOnResponse::new().level(Level::INFO))
                         .on_failure(DefaultOnFailure::new().level(Level::ERROR)),
                 )
-                .layer(from_fn_with_state(Arc::clone(shared_state), rate_limit_middleware))
                 .layer(from_fn_with_state(
                     Arc::clone(shared_state),
                     request_telemetry_middleware,
                 ))
+                .layer(from_fn_with_state(Arc::clone(shared_state), rate_limit_middleware))
                 .layer(TimeoutLayer::with_status_code(
                     StatusCode::SERVICE_UNAVAILABLE,
                     shared_state.config.request_timeout,
@@ -114,7 +112,7 @@ fn add_shared_middleware(router: Router<SharedState>, shared_state: &SharedState
 /// Every renderer reads the same spec.
 /// Swagger UI is served at `/doc` and also serves the raw spec at `/api-docs/openapi.json`.
 /// Redoc is at `/redoc`, `RapiDoc` at `/rapidoc`, and Scalar at `/docs` with a `/scalar` alias.
-fn add_docs_routes(router: Router) -> Router {
+fn add_docs_routes(router: Router<SharedState>) -> Router<SharedState> {
     router
         .merge(SwaggerUi::new("/doc").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .merge(Redoc::with_url("/redoc", ApiDoc::openapi()))

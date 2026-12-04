@@ -10,6 +10,12 @@
 /// and throttling them would only produce false alarms.
 pub const EXEMPT_PATHS: &[&str] = &["/health", "/metrics"];
 
+/// Maximum number of distinct client buckets retained in memory.
+///
+/// Bounding tracked clients prevents unbounded memory growth when callers send
+/// arbitrary unique client identifiers.
+pub const MAX_CLIENT_BUCKETS: usize = 16_384;
+
 /// Number of `check` calls between full sweeps of drained client buckets.
 ///
 /// Stale per-client buckets are pruned only when that client is seen again,

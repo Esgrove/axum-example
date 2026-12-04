@@ -63,6 +63,10 @@ async fn requests_over_the_limit_get_429_with_retry_after() {
     let rejected = app.send(request_from("203.0.113.2", "/version")).await;
 
     assert_eq!(rejected.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        rejected.header("x-request-id").is_some(),
+        "429 responses should pass through request telemetry and receive x-request-id"
+    );
     assert_eq!(rejected.header("ratelimit-remaining"), Some("0"));
     let retry_after: u64 = rejected
         .header("retry-after")
