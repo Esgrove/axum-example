@@ -86,6 +86,7 @@ fn add_shared_middleware(router: Router<SharedState>, shared_state: &SharedState
     // - `TimeoutLayer` is innermost, so a timed-out request is still logged and counted as a 503.
     router
         .fallback(not_found)
+        .method_not_allowed_fallback(routes::method_not_allowed)
         .layer(
             ServiceBuilder::new()
                 .layer(

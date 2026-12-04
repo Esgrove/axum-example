@@ -258,6 +258,18 @@ pub async fn list_items(
     Json(ItemListResponse { num_items, names })
 }
 
+/// Return a JSON body for unsupported HTTP methods on matched routes.
+pub async fn method_not_allowed() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(ErrorResponse::new(
+            "Method Not Allowed",
+            "HTTP method is not supported for this path",
+        )),
+    )
+        .into_response()
+}
+
 /// Look up an item by name.
 fn find_item(state: &SharedState, name: &str) -> Result<Item, ApiError> {
     state

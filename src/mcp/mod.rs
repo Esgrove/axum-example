@@ -26,7 +26,7 @@ use utoipa::OpenApi;
 
 use crate::mcp::helpers::{
     build_internal_request, normalise_path_component, response_to_tool_response, service_metadata, tool_result,
-    trusted_forwarded_for,
+    trusted_connect_info, trusted_forwarded_for,
 };
 use crate::mcp::schemas::{DeleteItemParams, HttpMethod, ItemNameParams, ItemParams, ListItemsParams, ToolResponse};
 use crate::openapi::ApiDoc;
@@ -83,7 +83,14 @@ impl ExampleMcpServer {
         body_json: Option<serde_json::Value>,
         context: &RequestContext<RoleServer>,
     ) -> Result<ToolResponse, ErrorData> {
-        let request = build_internal_request(method, uri, headers, trusted_forwarded_for(context), body_json)?;
+        let request = build_internal_request(
+            method,
+            uri,
+            headers,
+            trusted_forwarded_for(context),
+            trusted_connect_info(context),
+            body_json,
+        )?;
         let response = self
             .dispatch_router
             .clone()
@@ -103,31 +110,46 @@ impl ExampleMcpServer {
 #[tool_router(router = tool_router)]
 impl ExampleMcpServer {
     /// Return the health body.
-    #[tool(description = "Return the same JSON health body as GET /health.")]
+    #[tool(
+        description = "Return the same JSON health body as GET /health.",
+        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false)
+    )]
     async fn health(&self, context: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.get("/health", &context).await
     }
 
     /// Return the detailed status body.
-    #[tool(description = "Return the same JSON status body as GET /status.")]
+    #[tool(
+        description = "Return the same JSON status body as GET /status.",
+        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false)
+    )]
     async fn status(&self, context: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.get("/status", &context).await
     }
 
     /// Return version and build metadata.
-    #[tool(description = "Return the same JSON version body as GET /version.")]
+    #[tool(
+        description = "Return the same JSON version body as GET /version.",
+        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false)
+    )]
     async fn version(&self, context: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.get("/version", &context).await
     }
 
     /// Return Prometheus metrics text.
-    #[tool(description = "Return the Prometheus metrics text from GET /metrics.")]
+    #[tool(
+        description = "Return the Prometheus metrics text from GET /metrics.",
+        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false)
+    )]
     async fn metrics(&self, context: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.get("/metrics", &context).await
     }
 
     /// List item names with optional pagination.
-    #[tool(description = "List sorted item names like GET /items, with optional skip and limit.")]
+    #[tool(
+        description = "List sorted item names like GET /items, with optional skip and limit.",
+        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false)
+    )]
     async fn list_items(
         &self,
         Parameters(params): Parameters<ListItemsParams>,
@@ -149,7 +171,10 @@ impl ExampleMcpServer {
     }
 
     /// Get one item by name.
-    #[tool(description = "Get one item by name like GET /items/{name}.")]
+    #[tool(
+        description = "Get one item by name like GET /items/{name}.",
+        annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false)
+    )]
     async fn get_item(
         &self,
         Parameters(params): Parameters<ItemNameParams>,
@@ -163,7 +188,10 @@ impl ExampleMcpServer {
     }
 
     /// Create a new item.
-    #[tool(description = "Create an item like POST /items. The id is random when omitted.")]
+    #[tool(
+        description = "Create an item like POST /items. The id is random when omitted.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
     async fn create_item(
         &self,
         Parameters(params): Parameters<ItemParams>,
@@ -175,7 +203,10 @@ impl ExampleMcpServer {
     }
 
     /// Replace the id of an existing item.
-    #[tool(description = "Update an existing item like PUT /items/{name}. The id is random when omitted.")]
+    #[tool(
+        description = "Update an existing item like PUT /items/{name}. The id is random when omitted.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
     async fn update_item(
         &self,
         Parameters(params): Parameters<ItemParams>,
@@ -197,7 +228,10 @@ impl ExampleMcpServer {
     }
 
     /// Delete an item through the admin route.
-    #[tool(description = "Delete an item like DELETE /admin/remove/{name}. Requires the admin API key.")]
+    #[tool(
+        description = "Delete an item like DELETE /admin/remove/{name}. Requires the admin API key.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
     async fn delete_item(
         &self,
         Parameters(params): Parameters<DeleteItemParams>,

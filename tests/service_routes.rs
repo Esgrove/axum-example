@@ -152,6 +152,16 @@ async fn unknown_route_returns_json_404_without_echoing_the_path() {
 }
 
 #[tokio::test]
+async fn unsupported_method_returns_json_405() {
+    let app = TestApp::new();
+    let response = app.send_json(Method::POST, "/health", &json!({})).await;
+
+    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+    let body = response.json();
+    assert_eq!(body["error"], "Method Not Allowed");
+}
+
+#[tokio::test]
 async fn docs_routes_are_served_outside_production() {
     let app = TestApp::new();
     for path in [

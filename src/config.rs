@@ -78,6 +78,12 @@ impl Config {
     ///
     /// Returns a [`ConfigError`] when a set variable cannot be parsed or is out of range.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let lookup = |name: &str| {
+            lookup(name).and_then(|value| {
+                let trimmed = value.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            })
+        };
         let env = match lookup(API_ENV_ENV_VAR) {
             Some(value) => parse_value(API_ENV_ENV_VAR, &value)?,
             None => Environment::default(),
@@ -135,14 +141,13 @@ impl Default for RateLimitConfig {
     }
 }
 
-/// Parse a raw value into `T`, attaching the variable name to the error.
+/// Parse a raw value into `T`, attaching the variable name to the error without echoing raw text.
 fn parse_value<T: FromStr>(name: &'static str, value: &str) -> Result<T, ConfigError>
 where
     T::Err: std::fmt::Display,
 {
     value.parse::<T>().map_err(|err| ConfigError::Invalid {
         name,
-        value: value.to_string(),
         message: err.to_string(),
     })
 }
@@ -233,5 +238,21 @@ mod tests {
             let error = config_from(&[(name, value)]).expect_err("invalid value should fail");
             assert!(error.to_string().contains(name), "error should name {name}: {error}");
         }
+    }
+
+    #[test]
+    fn trims_and_treats_blank_values_as_missing_and_omits_raw_values_from_errors() {
+        let config = config_from(&[
+            (API_KEY_ENV_VAR, "   "),
+            (API_ENV_ENV_VAR, "  production  "),
+            (RATE_LIMIT_REQUESTS_ENV_VAR, " 7 "),
+        ])
+        .expect("trimmed and blank env values should parse");
+        assert_eq!(config.api_key, DEFAULT_API_KEY);
+        assert_eq!(config.env, Environment::Production);
+        assert_eq!(config.rate_limit.max_requests, 7);
+
+        let error = config_from(&[(API_ENV_ENV_VAR, "super-secret-invalid-token")]).expect_err("invalid env");
+        assert!(!error.to_string().contains("super-secret-invalid-token"));
     }
 }

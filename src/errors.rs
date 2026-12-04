@@ -10,18 +10,17 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use thiserror::Error;
 
+use crate::logging::log_error;
 use crate::schemas::ErrorResponse;
 
 /// Startup configuration error.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
     /// A variable is set but could not be parsed.
-    #[error("invalid value `{value}` for {name}: {message}")]
+    #[error("invalid value for {name}: {message}")]
     Invalid {
         /// Environment variable name.
         name: &'static str,
-        /// Raw value that failed to parse.
-        value: String,
         /// Parser error message.
         message: String,
     },
@@ -134,7 +133,15 @@ impl From<JsonRejection> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = self.status();
-        let body = ErrorResponse::new(self.label(), self.to_string());
+        let label = self.label();
+        let message = match &self {
+            Self::Internal(detail) => {
+                log_error!(error = %detail, "internal server error");
+                "An internal server error occurred.".to_string()
+            }
+            _ => self.to_string(),
+        };
+        let body = ErrorResponse::new(label, message);
         (status, Json(body)).into_response()
     }
 }
@@ -174,17 +181,21 @@ mod tests {
                 "Too Many Requests",
             ),
             (
-                ApiError::Internal("boom".into()),
+                ApiError::Internal("secret internal detail".into()),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Internal Server Error",
             ),
         ] {
-            let message = error.to_string();
+            let expected_message = match &error {
+                ApiError::Internal(_) => "An internal server error occurred.".to_string(),
+                _ => error.to_string(),
+            };
             let response = error.into_response();
             assert_eq!(response.status(), status);
             let body = response_json(response).await;
             assert_eq!(body["error"], label);
-            assert_eq!(body["message"], message);
+            assert_eq!(body["message"], expected_message);
+            assert!(!body.to_string().contains("secret internal detail"));
         }
     }
 

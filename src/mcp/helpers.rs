@@ -4,8 +4,10 @@
 //! response normalization, and static resource payload assembly.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, Request, request::Parts};
 use rmcp::RoleServer;
@@ -28,12 +30,12 @@ const MCP_RESPONSE_BODY_LIMIT: usize = 1024 * 1024;
 /// An unfiltered value would let a tool caller spoof or rotate rate-limit buckets.
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
-/// Validate a path component that must not introduce new path segments.
+/// Validate a path component that must not introduce new path segments or whitespace.
 pub(super) fn normalise_path_component(value: &str, field: &str) -> Result<String, ErrorData> {
     if value.is_empty()
         || matches!(value, "." | "..")
         || value.contains(['/', '\\', '?', '#', '%'])
-        || contains_control_character(value)
+        || value.chars().any(|ch| ch.is_control() || ch.is_whitespace())
     {
         return Err(ErrorData::invalid_params(
             format!("{field} must be a non-empty single path component"),
@@ -46,12 +48,13 @@ pub(super) fn normalise_path_component(value: &str, field: &str) -> Result<Strin
 /// Build an internal Axum request for the assembled app router.
 ///
 /// Caller-supplied credential and forwarding headers are filtered,
-/// then `trusted_forwarded_for` is restored from the actual `/mcp` HTTP request context.
+/// then `trusted_forwarded_for` and `connect_info` are restored from the actual `/mcp` HTTP request context.
 pub(super) fn build_internal_request(
     method: HttpMethod,
     uri: &str,
     headers: BTreeMap<String, String>,
     trusted_forwarded_for: Option<HeaderValue>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
     body_json: Option<Value>,
 ) -> Result<Request<Body>, ErrorData> {
     let (body, content_type) = request_body(body_json)?;
@@ -68,9 +71,13 @@ pub(super) fn build_internal_request(
     {
         header_map.insert(CONTENT_TYPE, content_type);
     }
-    builder
+    let mut request = builder
         .body(body)
-        .map_err(|err| ErrorData::invalid_params(format!("invalid internal request: {err}"), None))
+        .map_err(|err| ErrorData::invalid_params(format!("invalid internal request: {err}"), None))?;
+    if let Some(connect_info) = connect_info {
+        request.extensions_mut().insert(connect_info);
+    }
+    Ok(request)
 }
 
 /// Convert an Axum response into a structured MCP-friendly response object.
@@ -152,9 +159,16 @@ pub(super) fn trusted_forwarded_for(context: &RequestContext<RoleServer>) -> Opt
         .cloned()
 }
 
-/// Return true when the value contains a control character.
-fn contains_control_character(value: &str) -> bool {
-    value.chars().any(char::is_control)
+/// Return the peer socket address from the HTTP request that reached `/mcp`.
+///
+/// Preserving [`ConnectInfo<SocketAddr>`] keeps direct MCP clients on their real peer bucket
+/// when no `X-Forwarded-For` header is present.
+pub(super) fn trusted_connect_info(context: &RequestContext<RoleServer>) -> Option<ConnectInfo<SocketAddr>> {
+    context
+        .extensions
+        .get::<Parts>()
+        .and_then(|parts| parts.extensions.get::<ConnectInfo<SocketAddr>>())
+        .copied()
 }
 
 /// Convert an optional JSON body into an Axum body and optional content type.
@@ -222,7 +236,7 @@ mod tests {
     #[test]
     fn normalise_path_component_accepts_component_and_rejects_separators() {
         assert_eq!(normalise_path_component("item-1", "name").expect("valid"), "item-1");
-        for value in ["", ".", "..", "a/b", "a\\b", "a?b", "a#b", "a%2Fb", "a\nb"] {
+        for value in ["", ".", "..", "a/b", "a\\b", "a?b", "a#b", "a%2Fb", "a\nb", "a b"] {
             assert!(
                 normalise_path_component(value, "name").is_err(),
                 "{value:?} should be rejected"
@@ -239,7 +253,7 @@ mod tests {
         headers.insert("cookie".to_string(), "session=abc".to_string());
         headers.insert("x-custom".to_string(), "keep".to_string());
 
-        let request = build_internal_request(HttpMethod::Get, "/health", headers, None, None).expect("request");
+        let request = build_internal_request(HttpMethod::Get, "/health", headers, None, None, None).expect("request");
         let request_headers = request.headers();
 
         assert!(request_headers.get("x-forwarded-for").is_none());
@@ -248,17 +262,19 @@ mod tests {
         assert_eq!(request_headers.get("x-custom").expect("custom header kept"), "keep");
     }
 
-    /// Assert the trusted forwarding header replaces any caller-supplied value.
+    /// Assert the trusted forwarding header and peer socket info are preserved on internal requests.
     #[test]
     fn build_internal_request_uses_trusted_forwarding_header() {
         let mut headers = BTreeMap::new();
         headers.insert("x-forwarded-for".to_string(), "1.2.3.4".to_string());
+        let peer = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4321)));
 
         let request = build_internal_request(
             HttpMethod::Get,
             "/health",
             headers,
             Some(HeaderValue::from_static("203.0.113.25")),
+            Some(peer),
             None,
         )
         .expect("request");
@@ -266,6 +282,10 @@ mod tests {
         assert_eq!(
             request.headers().get("x-forwarded-for").expect("trusted header"),
             "203.0.113.25"
+        );
+        assert_eq!(
+            request.extensions().get::<ConnectInfo<SocketAddr>>().map(|info| info.0),
+            Some(peer.0)
         );
     }
 
@@ -275,7 +295,7 @@ mod tests {
         let mut headers = BTreeMap::new();
         headers.insert("x-custom".to_string(), "line\nbreak".to_string());
 
-        let error = build_internal_request(HttpMethod::Get, "/health", headers, None, None)
+        let error = build_internal_request(HttpMethod::Get, "/health", headers, None, None, None)
             .expect_err("invalid header value should fail");
 
         assert!(error.message.contains("invalid request header value"));
@@ -288,6 +308,7 @@ mod tests {
             HttpMethod::Post,
             "/items",
             BTreeMap::new(),
+            None,
             None,
             Some(json!({"name": "esgrove"})),
         )

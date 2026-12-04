@@ -3,18 +3,23 @@
 //! Parses CLI arguments, configures logging, builds shared application state,
 //! and runs the Axum HTTP server with graceful shutdown.
 
+use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::Parser;
+use tokio::sync::oneshot;
 
-use axum_example::logging::{initialize_logging, log_error, log_info};
+use axum_example::logging::{initialize_logging, log_error, log_info, log_warn};
 use axum_example::schemas::VERSION_INFO;
 use axum_example::telemetry::Telemetry;
 use axum_example::utils::{self, get_address};
 use axum_example::{AppState, Config, LogLevel, build_router_with_mcp, version};
+
+/// Maximum time to wait for in-flight HTTP requests to drain after a shutdown signal.
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 // Command-line arguments.
 // Clap would show a doc comment here as the `--help` description instead of the package description,
@@ -81,14 +86,35 @@ async fn run_server(config: Config, address: SocketAddr, startup_started_at: Ins
     let startup_time_seconds = startup_started_at.elapsed().as_secs_f64();
     log_info!("Server started in {startup_time_seconds:.3}s, listening on {listen_address}");
 
+    let shutdown_signal = utils::shutdown_signal()?;
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
     // `into_make_service_with_connect_info` exposes the peer address to the rate limiter
     // as the fallback client key when no `X-Forwarded-For` header is present.
-    let server_result = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async {
-            utils::shutdown_signal().await;
+    let mut server_future = Box::pin(
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .into_future(),
+    );
+
+    let server_result = tokio::select! {
+        result = &mut server_future => result,
+        () = shutdown_signal => {
             log_info!("Shutdown signal received, starting graceful shutdown");
-        })
-        .await;
+            let _ = shutdown_tx.send(());
+            tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, &mut server_future)
+                .await
+                .unwrap_or_else(|_| {
+                    log_warn!(
+                        timeout_secs = SHUTDOWN_DRAIN_TIMEOUT.as_secs(),
+                        "Graceful shutdown drain timed out; stopping server"
+                    );
+                    Ok(())
+                })
+        }
+    };
 
     if let Err(error) = shared_state.telemetry.shutdown().await {
         log_error!(%error, "failed to shut down OpenTelemetry metrics provider");

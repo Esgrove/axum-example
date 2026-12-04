@@ -112,10 +112,13 @@ pub fn get_address(host: Option<String>, port: u16) -> Result<SocketAddr> {
 /// Empty or whitespace-only strings are treated the same as missing values.
 #[must_use]
 pub fn read_environment_variable(name: &str) -> Option<String> {
-    env::var(name).ok().and_then(|value| {
-        let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
-    })
+    env::var(name).ok().and_then(|value| normalize_env_value(&value))
+}
+
+/// Trim an environment variable value and treat blank text as absent.
+fn normalize_env_value(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 /// Truncate the input to at most `limit` bytes without splitting a UTF-8 code point.
@@ -146,38 +149,40 @@ pub fn truncate_at_char_boundary(input: &str, limit: usize, marker: &str) -> Str
     truncated
 }
 
-/// Resolve when the process receives `Ctrl+C` (SIGINT) or, on Unix, `SIGTERM`.
+/// Register OS shutdown signal handlers eagerly and return a future that resolves on `SIGINT` or `SIGTERM`.
 ///
-/// Used by `axum::serve(...).with_graceful_shutdown(...)`
-/// so in-flight requests can finish before the process exits.
+/// Eager registration surfaces signal-handler installation errors at startup
+/// rather than panicking when the process tries to shut down.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if Tokio cannot install a supported platform signal handler.
-#[expect(
-    clippy::expect_used,
-    reason = "a service without shutdown signal handlers cannot terminate gracefully and must fail fast"
-)]
-pub async fn shutdown_signal() {
-    let ctrl_c = async {
-        signal::ctrl_c().await.expect("failed to install Ctrl+C handler");
-    };
-
+/// Returns an error if the platform `SIGTERM` handler cannot be installed.
+pub fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
     #[cfg(unix)]
-    let terminate = async {
-        signal::unix::signal(signal::unix::SignalKind::terminate())
-            .expect("failed to install SIGTERM handler")
-            .recv()
-            .await;
-    };
+    let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
+        .context("failed to install SIGTERM signal handler")?;
 
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
+    Ok(async move {
+        let ctrl_c = async {
+            if let Err(error) = signal::ctrl_c().await {
+                crate::logging::log_warn!(%error, "Ctrl+C signal listener failed");
+                std::future::pending::<()>().await;
+            }
+        };
 
-    tokio::select! {
-        () = ctrl_c => {},
-        () = terminate => {},
-    }
+        #[cfg(unix)]
+        let terminate_future = async {
+            let _ = terminate.recv().await;
+        };
+
+        #[cfg(not(unix))]
+        let terminate_future = std::future::pending::<()>();
+
+        tokio::select! {
+            () = ctrl_c => {},
+            () = terminate_future => {},
+        }
+    })
 }
 
 #[cfg(test)]
@@ -231,16 +236,17 @@ mod tests {
     }
 
     #[test]
-    #[allow(unsafe_code, reason = "env mutation is unavoidable to exercise both branches")]
-    fn read_environment_variable_trims_values_and_treats_blank_as_missing() {
-        // SAFETY: the variable name is unique to this test,
-        // so no other test reads or writes it concurrently.
-        let name = "AXUM_EXAMPLE_TEST_READ_ENV_VAR";
-        unsafe { env::set_var(name, "") };
-        assert_eq!(read_environment_variable(name), None);
-        unsafe { env::set_var(name, " value\n") };
-        assert_eq!(read_environment_variable(name), Some("value".to_string()));
-        unsafe { env::remove_var(name) };
-        assert_eq!(read_environment_variable(name), None);
+    fn read_environment_variable_reads_existing_and_normalizes_values() {
+        assert_eq!(
+            read_environment_variable("CARGO_PKG_NAME").as_deref(),
+            Some("axum-example")
+        );
+        assert_eq!(
+            read_environment_variable("AXUM_EXAMPLE_DEFINITELY_UNSET_VAR_9911"),
+            None
+        );
+        assert_eq!(normalize_env_value(""), None);
+        assert_eq!(normalize_env_value("   \n\t "), None);
+        assert_eq!(normalize_env_value(" value\n"), Some("value".to_string()));
     }
 }

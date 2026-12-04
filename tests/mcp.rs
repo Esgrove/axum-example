@@ -112,12 +112,8 @@ async fn tools_list_includes_every_tool() {
     initialize(&app).await;
 
     let response = rpc(&app, 2, "tools/list", json!({})).await;
-    let mut names: Vec<&str> = response["result"]["tools"]
-        .as_array()
-        .expect("tools array")
-        .iter()
-        .filter_map(|tool| tool["name"].as_str())
-        .collect();
+    let tools = response["result"]["tools"].as_array().expect("tools array");
+    let mut names: Vec<&str> = tools.iter().filter_map(|tool| tool["name"].as_str()).collect();
     names.sort_unstable();
 
     assert_eq!(
@@ -134,6 +130,19 @@ async fn tools_list_includes_every_tool() {
             "version"
         ]
     );
+
+    for tool in tools {
+        let annotations = &tool["annotations"];
+        assert!(annotations.is_object(), "missing annotations on tool: {tool}");
+        assert_eq!(annotations["openWorldHint"], false);
+        let name = tool["name"].as_str().expect("tool name");
+        let expect_read_only = matches!(
+            name,
+            "health" | "status" | "version" | "metrics" | "list_items" | "get_item"
+        );
+        assert_eq!(annotations["readOnlyHint"], expect_read_only, "tool {name}");
+        assert_eq!(annotations["destructiveHint"], name == "delete_item", "tool {name}");
+    }
 }
 
 #[tokio::test]

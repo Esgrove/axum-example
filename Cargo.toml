@@ -67,12 +67,8 @@ codegen-units = 1
 
 [lints.rust]
 missing_docs = "warn"
-# Both `deny` and `forbid` make `unsafe` a hard compile error by default.
-# `forbid` cannot be overridden,
-# while `deny` can be lifted locally with a scoped `#[allow(unsafe_code, reason = "...")]`.
-# `deny` keeps unsafe banned everywhere by default but lets justified call sites opt in,
-# for example `std::env::set_var` in tests, which is `unsafe` in the 2024 edition.
-unsafe_code = "deny"
+# Unsafe code is forbidden everywhere, including tests and build scripts.
+unsafe_code = "forbid"
 
 [lints.clippy]
 # https://rust-lang.github.io/rust-clippy/master/index.html
