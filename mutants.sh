@@ -18,6 +18,7 @@ JOBS=""
 LIST_ONLY=false
 FILE_GLOBS=()
 EXTRA_ARGS=()
+TEMP_DIFF=""
 
 # shellcheck disable=SC2034
 USAGE="Usage: $0 [OPTIONS] [-- EXTRA_CARGO_MUTANTS_ARGS...]
@@ -56,145 +57,156 @@ OPTIONS: All options are optional
         Display commands being executed.
 "
 
-while [ $# -gt 0 ]; do
-    case "$1" in
-        -h | --help)
-            print_usage_and_exit
-            ;;
-        -r | --require)
-            MUTANTS_REQUIRED=true
-            ;;
-        -f | --file)
-            [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
-            FILE_GLOBS+=("$2")
-            shift
-            ;;
-        -d | --in-diff)
-            [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
-            DIFF_TARGET="$2"
-            shift
-            ;;
-        -s | --shard)
-            [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
-            SHARD_SPEC="$2"
-            shift
-            ;;
-        -j | --jobs)
-            [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
-            JOBS="$2"
-            shift
-            ;;
-        -p | --proptest-cases)
-            [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
-            MUTANTS_PROPTEST_CASES="$2"
-            shift
-            ;;
-        -l | --list)
-            LIST_ONLY=true
-            ;;
-        -v | --verbose)
-            set -x
-            ;;
-        --)
-            shift
-            while [ $# -gt 0 ]; do
-                EXTRA_ARGS+=("$1")
+# Parse and validate CLI flags.
+parse_args() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h | --help)
+                print_usage_and_exit
+                ;;
+            -r | --require)
+                MUTANTS_REQUIRED=true
+                ;;
+            -f | --file)
+                [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
+                FILE_GLOBS+=("$2")
                 shift
-            done
-            break
-            ;;
-        *)
-            print_usage_and_exit "Unknown option: $1"
-            ;;
-    esac
-    shift
-done
+                ;;
+            -d | --in-diff)
+                [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
+                DIFF_TARGET="$2"
+                shift
+                ;;
+            -s | --shard)
+                [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
+                SHARD_SPEC="$2"
+                shift
+                ;;
+            -j | --jobs)
+                [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
+                JOBS="$2"
+                shift
+                ;;
+            -p | --proptest-cases)
+                [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
+                MUTANTS_PROPTEST_CASES="$2"
+                shift
+                ;;
+            -l | --list)
+                LIST_ONLY=true
+                ;;
+            -v | --verbose)
+                set -x
+                ;;
+            --)
+                shift
+                while [ $# -gt 0 ]; do
+                    EXTRA_ARGS+=("$1")
+                    shift
+                done
+                break
+                ;;
+            *)
+                print_usage_and_exit "Unknown option: $1"
+                ;;
+        esac
+        shift
+    done
 
-if ! [[ "$MUTANTS_PROPTEST_CASES" =~ ^[0-9]+$ ]] || ((10#$MUTANTS_PROPTEST_CASES <= 0)); then
-    print_usage_and_exit "Proptest cases needs a positive whole number, got '$MUTANTS_PROPTEST_CASES'"
-fi
-MUTANTS_PROPTEST_CASES=$((10#$MUTANTS_PROPTEST_CASES))
-
-if [ -n "$JOBS" ]; then
-    if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || ((10#$JOBS <= 0)); then
-        print_usage_and_exit "Jobs needs a positive whole number, got '$JOBS'"
+    if ! [[ "$MUTANTS_PROPTEST_CASES" =~ ^[0-9]+$ ]] || ((10#$MUTANTS_PROPTEST_CASES <= 0)); then
+        print_usage_and_exit "Proptest cases needs a positive whole number, got '$MUTANTS_PROPTEST_CASES'"
     fi
-    JOBS=$((10#$JOBS))
-fi
+    MUTANTS_PROPTEST_CASES=$((10#$MUTANTS_PROPTEST_CASES))
+
+    if [ -n "$JOBS" ]; then
+        if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || ((10#$JOBS <= 0)); then
+            print_usage_and_exit "Jobs needs a positive whole number, got '$JOBS'"
+        fi
+        JOBS=$((10#$JOBS))
+    fi
+}
 
 # Return success when both `cargo-mutants` and `cargo-nextest` are installed.
 mutants_available() {
     cargo mutants --version > /dev/null 2>&1 && cargo nextest --version > /dev/null 2>&1
 }
 
-if ! mutants_available; then
-    if [ "$MUTANTS_REQUIRED" = true ]; then
-        print_error_and_exit "Mutation testing needs cargo-mutants and cargo-nextest: cargo install --locked cargo-mutants cargo-nextest"
-    fi
-    print_yellow "Skipping mutation testing: install cargo-mutants and cargo-nextest to run it"
-    exit 0
-fi
-
-TEMP_DIFF=""
 # Remove any temporary diff file generated for `--in-diff <GIT_REF>`.
 cleanup_temp_diff() {
     if [ -n "$TEMP_DIFF" ] && [ -f "$TEMP_DIFF" ]; then
         rm -f "$TEMP_DIFF"
     fi
 }
-trap cleanup_temp_diff EXIT
 
-# Resolve caller-relative patch file paths before changing to the crate directory.
-RESOLVED_DIFF_FILE=""
-if [ -n "$DIFF_TARGET" ] && [ -f "$DIFF_TARGET" ]; then
-    diff_dir=$(cd -- "$(dirname -- "$DIFF_TARGET")" && pwd)
-    RESOLVED_DIFF_FILE="$diff_dir/$(basename -- "$DIFF_TARGET")"
-fi
-
-cd "$DIR"
-cmd=(cargo mutants)
-
-if [ "$LIST_ONLY" = true ]; then
-    cmd+=(--list)
-else
-    cmd+=(--cargo-arg=--locked)
-fi
-
-if [ "${#FILE_GLOBS[@]}" -gt 0 ]; then
-    for glob in "${FILE_GLOBS[@]}"; do
-        cmd+=(--file "$glob")
-    done
-fi
-
-if [ -n "$DIFF_TARGET" ]; then
-    if [ -n "$RESOLVED_DIFF_FILE" ]; then
-        cmd+=(--in-diff "$RESOLVED_DIFF_FILE")
-    elif [ -f "$DIFF_TARGET" ]; then
-        cmd+=(--in-diff "$DIFF_TARGET")
-    elif git rev-parse --verify "$DIFF_TARGET" > /dev/null 2>&1; then
-        TEMP_DIFF=$(mktemp "${TMPDIR:-/tmp}/axum-example-mutants.XXXXXX.diff")
-        git diff --relative "$DIFF_TARGET" -- . > "$TEMP_DIFF"
-        cmd+=(--in-diff "$TEMP_DIFF")
-    else
-        print_usage_and_exit "Diff target '$DIFF_TARGET' is neither an existing file nor a valid Git ref"
+# Assemble arguments and execute cargo-mutants.
+run_mutants() {
+    if ! mutants_available; then
+        if [ "$MUTANTS_REQUIRED" = true ]; then
+            print_error_and_exit "Mutation testing needs cargo-mutants and cargo-nextest: cargo install --locked cargo-mutants cargo-nextest"
+        fi
+        print_yellow "Skipping mutation testing: install cargo-mutants and cargo-nextest to run it"
+        return 0
     fi
-fi
 
-if [ -n "$SHARD_SPEC" ]; then
-    cmd+=(--shard "$SHARD_SPEC" --sharding round-robin)
-fi
+    trap cleanup_temp_diff EXIT
 
-if [ -n "$JOBS" ]; then
-    cmd+=(--jobs "$JOBS")
-fi
+    # Resolve caller-relative patch file paths before changing to the crate directory.
+    local resolved_diff_file=""
+    if [ -n "$DIFF_TARGET" ] && [ -f "$DIFF_TARGET" ]; then
+        local diff_dir
+        diff_dir=$(cd -- "$(dirname -- "$DIFF_TARGET")" && pwd)
+        resolved_diff_file="$diff_dir/$(basename -- "$DIFF_TARGET")"
+    fi
 
-if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
-    cmd+=("${EXTRA_ARGS[@]}")
-fi
+    cd "$DIR"
+    local cmd=(cargo mutants)
 
-if [ "$LIST_ONLY" = true ]; then
-    "${cmd[@]}"
-else
-    print_magenta "Running cargo-mutants with PROPTEST_CASES=$MUTANTS_PROPTEST_CASES"
-    PROPTEST_CASES="$MUTANTS_PROPTEST_CASES" "${cmd[@]}"
-fi
+    if [ "$LIST_ONLY" = true ]; then
+        cmd+=(--list)
+    else
+        cmd+=(--cargo-arg=--locked)
+    fi
+
+    if [ "${#FILE_GLOBS[@]}" -gt 0 ]; then
+        local glob
+        for glob in "${FILE_GLOBS[@]}"; do
+            cmd+=(--file "$glob")
+        done
+    fi
+
+    if [ -n "$DIFF_TARGET" ]; then
+        if [ -n "$resolved_diff_file" ]; then
+            cmd+=(--in-diff "$resolved_diff_file")
+        elif [ -f "$DIFF_TARGET" ]; then
+            cmd+=(--in-diff "$DIFF_TARGET")
+        elif git rev-parse --verify "$DIFF_TARGET" > /dev/null 2>&1; then
+            TEMP_DIFF=$(mktemp "${TMPDIR:-/tmp}/axum-example-mutants.XXXXXX.diff")
+            git diff --relative "$DIFF_TARGET" -- . > "$TEMP_DIFF"
+            cmd+=(--in-diff "$TEMP_DIFF")
+        else
+            print_usage_and_exit "Diff target '$DIFF_TARGET' is neither an existing file nor a valid Git ref"
+        fi
+    fi
+
+    if [ -n "$SHARD_SPEC" ]; then
+        cmd+=(--shard "$SHARD_SPEC" --sharding round-robin)
+    fi
+
+    if [ -n "$JOBS" ]; then
+        cmd+=(--jobs "$JOBS")
+    fi
+
+    if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+        cmd+=("${EXTRA_ARGS[@]}")
+    fi
+
+    if [ "$LIST_ONLY" = true ]; then
+        "${cmd[@]}"
+    else
+        print_magenta "Running cargo-mutants with PROPTEST_CASES=$MUTANTS_PROPTEST_CASES"
+        PROPTEST_CASES="$MUTANTS_PROPTEST_CASES" "${cmd[@]}"
+    fi
+}
+
+parse_args "$@"
+run_mutants

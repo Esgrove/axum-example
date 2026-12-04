@@ -7,6 +7,19 @@ DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./common.sh
 source "$DIR/common.sh"
 
+API_KEY="${API_KEY:-axum-api-key}"
+PORT="${PORT:-3000}"
+URL="${URL:-http://127.0.0.1}"
+TIMING=false
+SILENT=false
+EXPECT_COMMIT=""
+EXPECT_DEPLOY_TAG=""
+RESPONSE_FILE=""
+TOTAL_TIME_SUM=0
+SERVER_PROCESSING_TIME_SUM=0
+REQUEST_COUNT=0
+LAST_HTTP_CODE=""
+
 # shellcheck disable=SC2034
 USAGE="Usage: $0 [OPTIONS]
 
@@ -25,76 +38,66 @@ OPTIONS: All options are optional
     -v | --verbose                  Display commands being executed.
 "
 
-API_KEY="${API_KEY:-axum-api-key}"
-PORT="${PORT:-3000}"
-URL="${URL:-http://127.0.0.1}"
-TIMING=false
-SILENT=false
-EXPECT_COMMIT=""
-EXPECT_DEPLOY_TAG=""
+# Parse CLI flags.
+parse_args() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -h | --help)
+                print_usage_and_exit
+                ;;
+            -k | --key)
+                [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
+                API_KEY="$2"
+                shift
+                ;;
+            -p | --port)
+                [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
+                PORT="$2"
+                shift
+                ;;
+            -l | --local)
+                PORT=8080
+                URL="http://127.0.0.1"
+                API_KEY="axum-api-key"
+                ;;
+            -u | --url)
+                [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
+                URL="$2"
+                shift
+                ;;
+            -t | --timing)
+                TIMING=true
+                ;;
+            -s | --silent)
+                SILENT=true
+                ;;
+            --expect-commit)
+                [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
+                EXPECT_COMMIT="$2"
+                shift
+                ;;
+            --expect-deploy-tag)
+                [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
+                EXPECT_DEPLOY_TAG="$2"
+                shift
+                ;;
+            -v | --verbose)
+                set -x
+                ;;
+            *)
+                print_usage_and_exit "Unknown option: $1"
+                ;;
+        esac
+        shift
+    done
+}
 
-while [ $# -gt 0 ]; do
-    case "$1" in
-        -h | --help)
-            print_usage_and_exit
-            ;;
-        -k | --key)
-            [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
-            API_KEY="$2"
-            shift
-            ;;
-        -p | --port)
-            [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
-            PORT="$2"
-            shift
-            ;;
-        -l | --local)
-            PORT=8080
-            URL="http://127.0.0.1"
-            API_KEY="axum-api-key"
-            ;;
-        -u | --url)
-            [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
-            URL="$2"
-            shift
-            ;;
-        -t | --timing)
-            TIMING=true
-            ;;
-        -s | --silent)
-            SILENT=true
-            ;;
-        --expect-commit)
-            [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
-            EXPECT_COMMIT="$2"
-            shift
-            ;;
-        --expect-deploy-tag)
-            [ $# -ge 2 ] || print_usage_and_exit "Missing value for $1"
-            EXPECT_DEPLOY_TAG="$2"
-            shift
-            ;;
-        -v | --verbose)
-            set -x
-            ;;
-        *)
-            print_usage_and_exit "Unknown option: $1"
-            ;;
-    esac
-    shift
-done
-
-RESPONSE_FILE=$(mktemp "${TMPDIR:-/tmp}/axum-example-response.XXXXXX.json")
 # Remove the temporary response file on exit.
 cleanup_response_file() {
-    rm -f "$RESPONSE_FILE"
+    if [ -n "$RESPONSE_FILE" ] && [ -f "$RESPONSE_FILE" ]; then
+        rm -f "$RESPONSE_FILE"
+    fi
 }
-trap cleanup_response_file EXIT
-
-total_time_sum=0
-server_processing_time_sum=0
-request_count=0
-LAST_HTTP_CODE=""
 
 # Execute one HTTP request, record timings, and optionally assert the expected status code.
 request() {
@@ -196,86 +199,98 @@ print_response() {
         fi
     fi
 
-    total_time_sum=$(awk "BEGIN { printf \"%.6f\", $total_time_sum + $time_total }")
-    server_processing_time_sum=$(awk "BEGIN { printf \"%.6f\", $server_processing_time_sum + $server_processing_time }")
-    request_count=$((request_count + 1))
+    TOTAL_TIME_SUM=$(awk "BEGIN { printf \"%.6f\", $TOTAL_TIME_SUM + $time_total }")
+    SERVER_PROCESSING_TIME_SUM=$(awk "BEGIN { printf \"%.6f\", $SERVER_PROCESSING_TIME_SUM + $server_processing_time }")
+    REQUEST_COUNT=$((REQUEST_COUNT + 1))
 }
 
 # Print mean total and server processing times across all requests.
 calculate_averages() {
     local average_total_time average_server_time
-    average_total_time=$(awk "BEGIN { printf \"%.3f\", $total_time_sum / $request_count }")
-    average_server_time=$(awk "BEGIN { printf \"%.3f\", $server_processing_time_sum / $request_count }")
+    average_total_time=$(awk "BEGIN { printf \"%.3f\", $TOTAL_TIME_SUM / $REQUEST_COUNT }")
+    average_server_time=$(awk "BEGIN { printf \"%.3f\", $SERVER_PROCESSING_TIME_SUM / $REQUEST_COUNT }")
     printf "Average total time:             %ss\n" "$average_total_time"
     printf "Average server processing time: %ss\n" "$average_server_time"
 }
 
-if ! curl -s -o /dev/null -w "%{http_code}" "$URL:$PORT/health" | grep -q '^2'; then
-    print_error_and_exit "Failed to call API at $URL:$PORT/health, is it running?"
-fi
+# Exercise all HTTP, admin, rate-limit, and MCP smoke checks against the server.
+run_smoke_tests() {
+    RESPONSE_FILE=$(mktemp "${TMPDIR:-/tmp}/axum-example-response.XXXXXX.json")
+    trap cleanup_response_file EXIT
 
-if [ "$SILENT" = false ]; then
-    print_magenta "Testing routes..."
-fi
-
-request "GET" "$URL:$PORT" "" "" "200"
-request "GET" "$URL:$PORT/health" "" "" "200"
-request "GET" "$URL:$PORT/status" "" "" "200"
-request "GET" "$URL:$PORT/version" "" "" "200"
-
-if [ -n "$EXPECT_COMMIT" ]; then
-    actual_commit=$(jq -r '.git_commit' < "$RESPONSE_FILE")
-    if [ "$actual_commit" != "$EXPECT_COMMIT" ]; then
-        print_error_and_exit "Expected /version git_commit '$EXPECT_COMMIT', got '$actual_commit'"
+    if ! curl -s -o /dev/null -w "%{http_code}" "$URL:$PORT/health" | grep -q '^2'; then
+        print_error_and_exit "Failed to call API at $URL:$PORT/health, is it running?"
     fi
-fi
 
-if [ -n "$EXPECT_DEPLOY_TAG" ]; then
-    actual_tag=$(jq -r '.deploy_tag' < "$RESPONSE_FILE")
-    if [ "$actual_tag" != "$EXPECT_DEPLOY_TAG" ]; then
-        print_error_and_exit "Expected /version deploy_tag '$EXPECT_DEPLOY_TAG', got '$actual_tag'"
+    if [ "$SILENT" = false ]; then
+        print_magenta "Testing routes..."
     fi
-fi
 
-request "GET" "$URL:$PORT/metrics" "" "" "200"
-request "GET" "$URL:$PORT/items" "" "" "200"
-request "POST" "$URL:$PORT/items" '{"name":"esgrove"}' "" "201"
-request "GET" "$URL:$PORT/item?name=esgrove" "" "" "200"
-request "POST" "$URL:$PORT/items" '{"name":"esgrove"}' "" "409"
-request "POST" "$URL:$PORT/items" '{"name":"five","id":5555}' "" "201"
-request "POST" "$URL:$PORT/items" '{"name":"error","id":1}' "" "400"
-request "GET" "$URL:$PORT/item?name=pizzalover9000" "" "" "404"
+    request "GET" "$URL:$PORT" "" "" "200"
+    request "GET" "$URL:$PORT/health" "" "" "200"
+    request "GET" "$URL:$PORT/status" "" "" "200"
+    request "GET" "$URL:$PORT/version" "" "" "200"
 
-for name in pizzalover9000 akseli swanson; do
-    request "POST" "$URL:$PORT/items" "{\"name\":\"$name\"}" "" "201"
-done
+    if [ -n "$EXPECT_COMMIT" ]; then
+        local actual_commit
+        actual_commit=$(jq -r '.git_commit' < "$RESPONSE_FILE")
+        if [ "$actual_commit" != "$EXPECT_COMMIT" ]; then
+            print_error_and_exit "Expected /version git_commit '$EXPECT_COMMIT', got '$actual_commit'"
+        fi
+    fi
 
-request "GET" "$URL:$PORT/items" "" "" "200"
-request "GET" "$URL:$PORT/items?skip=1&limit=2" "" "" "200"
+    if [ -n "$EXPECT_DEPLOY_TAG" ]; then
+        local actual_tag
+        actual_tag=$(jq -r '.deploy_tag' < "$RESPONSE_FILE")
+        if [ "$actual_tag" != "$EXPECT_DEPLOY_TAG" ]; then
+            print_error_and_exit "Expected /version deploy_tag '$EXPECT_DEPLOY_TAG', got '$actual_tag'"
+        fi
+    fi
 
-# Unsupported method returns structured JSON 405.
-request "GET" "$URL:$PORT/admin/remove/pizzalover" "" "" "405"
+    request "GET" "$URL:$PORT/metrics" "" "" "200"
+    request "GET" "$URL:$PORT/items" "" "" "200"
+    request "POST" "$URL:$PORT/items" '{"name":"esgrove"}' "" "201"
+    request "GET" "$URL:$PORT/item?name=esgrove" "" "" "200"
+    request "POST" "$URL:$PORT/items" '{"name":"esgrove"}' "" "409"
+    request "POST" "$URL:$PORT/items" '{"name":"five","id":5555}' "" "201"
+    request "POST" "$URL:$PORT/items" '{"name":"error","id":1}' "" "400"
+    request "GET" "$URL:$PORT/item?name=pizzalover9000" "" "" "404"
 
-# Admin routes require a valid API key.
-request "DELETE" "$URL:$PORT/admin/remove/pizzalover" "" "" "401"
-request "DELETE" "$URL:$PORT/admin/remove/pizzalover" "" "$API_KEY" "404"
-request "DELETE" "$URL:$PORT/admin/remove/pizzalover9000" "" "$API_KEY" "200"
-request "DELETE" "$URL:$PORT/admin/clear_items" "" "$API_KEY" "200"
-request "GET" "$URL:$PORT/items" "" "" "200"
+    local name
+    for name in pizzalover9000 akseli swanson; do
+        request "POST" "$URL:$PORT/items" "{\"name\":\"$name\"}" "" "201"
+    done
 
-rate_limit_headers "$URL:$PORT/items"
+    request "GET" "$URL:$PORT/items" "" "" "200"
+    request "GET" "$URL:$PORT/items?skip=1&limit=2" "" "" "200"
 
-if [ "$SILENT" = false ]; then
-    print_magenta "Testing MCP endpoint..."
-fi
-mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test-routes","version":"1.0.0"}}}'
-mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
-mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"health","arguments":{}}}'
-mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_item","arguments":{"name":"mcp-item"}}}'
-mcp '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_items","arguments":{}}}'
-mcp '{"jsonrpc":"2.0","id":6,"method":"resources/list","params":{}}'
-request "DELETE" "$URL:$PORT/admin/clear_items" "" "$API_KEY" "200"
+    # Unsupported method returns structured JSON 405.
+    request "GET" "$URL:$PORT/admin/remove/pizzalover" "" "" "405"
 
-if [ "$TIMING" = true ]; then
-    calculate_averages
-fi
+    # Admin routes require a valid API key.
+    request "DELETE" "$URL:$PORT/admin/remove/pizzalover" "" "" "401"
+    request "DELETE" "$URL:$PORT/admin/remove/pizzalover" "" "$API_KEY" "404"
+    request "DELETE" "$URL:$PORT/admin/remove/pizzalover9000" "" "$API_KEY" "200"
+    request "DELETE" "$URL:$PORT/admin/clear_items" "" "$API_KEY" "200"
+    request "GET" "$URL:$PORT/items" "" "" "200"
+
+    rate_limit_headers "$URL:$PORT/items"
+
+    if [ "$SILENT" = false ]; then
+        print_magenta "Testing MCP endpoint..."
+    fi
+    mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test-routes","version":"1.0.0"}}}'
+    mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+    mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"health","arguments":{}}}'
+    mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_item","arguments":{"name":"mcp-item"}}}'
+    mcp '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_items","arguments":{}}}'
+    mcp '{"jsonrpc":"2.0","id":6,"method":"resources/list","params":{}}'
+    request "DELETE" "$URL:$PORT/admin/clear_items" "" "$API_KEY" "200"
+
+    if [ "$TIMING" = true ]; then
+        calculate_averages
+    fi
+}
+
+parse_args "$@"
+run_smoke_tests
