@@ -152,11 +152,86 @@ async fn unknown_route_returns_json_404_without_echoing_the_path() {
 #[tokio::test]
 async fn unsupported_method_returns_json_405() {
     let app = TestApp::new();
-    let response = app.send_json(Method::POST, "/health", &json!({})).await;
+    for (method, path) in [
+        (Method::POST, "/health"),
+        (Method::DELETE, "/status"),
+        (Method::PUT, "/version"),
+        (Method::PATCH, "/api-docs/openapi.json"),
+    ] {
+        let response = app.send_json(method.clone(), path, &json!({})).await;
+        assert_eq!(
+            response.status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{method} {path} should return 405"
+        );
+        let body = response.json();
+        assert_eq!(body["error"], "Method Not Allowed");
+    }
+}
 
-    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
-    let body = response.json();
-    assert_eq!(body["error"], "Method Not Allowed");
+#[tokio::test]
+async fn head_requests_succeed_with_empty_body_on_read_routes() {
+    let app = TestApp::new();
+    for path in [
+        "/",
+        "/health",
+        "/status",
+        "/metrics",
+        "/version",
+        "/api-docs/openapi.json",
+    ] {
+        let request = axum::http::Request::builder()
+            .method(Method::HEAD)
+            .uri(path)
+            .body(axum::body::Body::empty())
+            .expect("HEAD request builds");
+        let response = app.send(request).await;
+        assert_eq!(response.status, StatusCode::OK, "HEAD {path} should succeed");
+        assert!(response.body.is_empty(), "HEAD {path} must not return a body");
+    }
+}
+
+#[tokio::test]
+async fn timestamps_in_root_and_status_are_valid_rfc3339() {
+    let app = TestApp::new();
+
+    let root = app.get("/").await.json();
+    let message = root["message"].as_str().expect("root message");
+    let timestamp = message
+        .split_once(' ')
+        .map(|(_, ts)| ts)
+        .expect("root message should include a timestamp");
+    assert!(
+        timestamp.parse::<jiff::Timestamp>().is_ok(),
+        "root timestamp should parse as RFC 3339: {timestamp}"
+    );
+
+    let status = app.get("/status").await.json();
+    let start_iso = status["health"]["checks"]["uptime"]["metrics"]["startTimeISO"]
+        .as_str()
+        .expect("startTimeISO");
+    assert!(
+        start_iso.parse::<jiff::Timestamp>().is_ok(),
+        "startTimeISO should parse as RFC 3339: {start_iso}"
+    );
+}
+
+#[tokio::test]
+async fn docs_routes_return_html_content_outside_production() {
+    let app = TestApp::new();
+    for path in ["/doc/", "/redoc", "/rapidoc", "/docs", "/scalar"] {
+        let response = app.get(path).await;
+        assert_eq!(response.status, StatusCode::OK, "docs route {path} should be served");
+        let content_type = response
+            .headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            content_type.contains("text/html"),
+            "docs route {path} should return HTML, got {content_type}"
+        );
+    }
 }
 
 #[tokio::test]

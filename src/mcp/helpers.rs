@@ -378,6 +378,28 @@ mod tests {
         assert_eq!(tool.body_text.as_deref(), Some("service unavailable"));
     }
 
+    /// Assert bodies at `MCP_RESPONSE_BODY_LIMIT` succeed while bodies 1 byte larger fail.
+    #[tokio::test]
+    async fn response_to_tool_response_enforces_body_limit_boundary() {
+        let at_limit = axum::response::Response::builder()
+            .status(StatusCode::OK)
+            .body(Body::from(vec![b'a'; MCP_RESPONSE_BODY_LIMIT]))
+            .expect("at-limit response builds");
+        let ok = response_to_tool_response(at_limit)
+            .await
+            .expect("body at exact limit should succeed");
+        assert_eq!(ok.body_text.as_deref().map(str::len), Some(MCP_RESPONSE_BODY_LIMIT));
+
+        let over_limit = axum::response::Response::builder()
+            .status(StatusCode::OK)
+            .body(Body::from(vec![b'a'; MCP_RESPONSE_BODY_LIMIT.saturating_add(1)]))
+            .expect("over-limit response builds");
+        assert!(
+            response_to_tool_response(over_limit).await.is_err(),
+            "body exceeding MCP_RESPONSE_BODY_LIMIT must be rejected"
+        );
+    }
+
     mod proptests {
         use super::*;
         use proptest::prelude::*;

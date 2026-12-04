@@ -281,3 +281,34 @@ async fn resources_list_and_read() {
     let unknown = rpc(&app, 4, "resources/read", json!({ "uri": "axum-example://nope" })).await;
     assert!(unknown.get("error").is_some());
 }
+
+#[tokio::test]
+async fn base_router_does_not_mount_mcp() {
+    let state = axum_example::AppState::new_shared(axum_example::Config::default());
+    let router = axum_example::build_router(&state);
+    let request = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+        .expect("request builds");
+
+    let response = tower::ServiceExt::oneshot(router, request)
+        .await
+        .expect("infallible router");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn mcp_router_does_not_create_app_state_ownership_cycle() {
+    let state = axum_example::AppState::new_shared(axum_example::Config::default());
+    let weak = std::sync::Arc::downgrade(&state);
+    let router = axum_example::build_router_with_mcp(&state);
+
+    drop(state);
+    drop(router);
+    assert!(
+        weak.upgrade().is_none(),
+        "dropping the MCP router must release AppState without reference cycles"
+    );
+}
