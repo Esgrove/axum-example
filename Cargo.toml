@@ -52,6 +52,7 @@ utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 # Only used in tests
 http-body-util = "0.1.5"
 opentelemetry_sdk = { version = "0.33.1", features = ["testing"] }
+proptest = "1.12.0"
 tokio = { version = "1.54.1", features = ["full", "test-util"] }
 
 [profile.dev]

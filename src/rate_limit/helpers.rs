@@ -154,4 +154,71 @@ mod tests {
         insert_rate_limit_headers(&mut headers, RateLimitDecision::rejected(5, Duration::ZERO));
         assert_eq!(headers[header::RETRY_AFTER], "1");
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn ceiling_seconds_is_monotonic_and_rounds_up_subseconds(
+                secs in 0_u64..=1_000_000,
+                nanos in 0_u32..1_000_000_000,
+            ) {
+                let duration = Duration::new(secs, nanos);
+                let rounded = ceiling_seconds(duration);
+                let expected = if nanos == 0 { secs } else { secs.saturating_add(1) };
+                prop_assert_eq!(rounded, expected);
+            }
+
+            #[test]
+            fn client_key_picks_rightmost_non_empty_trimmed_forwarded_entry(
+                entries in prop::collection::vec("[a-zA-Z0-9.: -]{0,16}", 0..8),
+            ) {
+                let header_value = entries.join(",");
+                let mut request = Request::builder().body(Body::empty()).expect("request");
+                if let Ok(value) = HeaderValue::from_str(&header_value) {
+                    request.headers_mut().insert("x-forwarded-for", value);
+                }
+                let expected = entries
+                    .iter()
+                    .rev()
+                    .map(|entry| entry.trim())
+                    .find(|entry| !entry.is_empty())
+                    .unwrap_or("unknown");
+                prop_assert_eq!(client_key(&request), expected);
+            }
+
+            #[test]
+            fn rate_limit_headers_always_set_limit_remaining_and_reset(
+                limit in 1_usize..=10_000,
+                remaining in 0_usize..=10_000,
+                reset_ms in 0_u64..=3_600_000,
+                allowed in prop::bool::ANY,
+            ) {
+                let reset = Duration::from_millis(reset_ms);
+                let decision = if allowed {
+                    RateLimitDecision::allowed(limit, remaining.min(limit), reset)
+                } else {
+                    RateLimitDecision::rejected(limit, reset)
+                };
+                let mut headers = HeaderMap::new();
+                insert_rate_limit_headers(&mut headers, decision);
+
+                prop_assert_eq!(headers["ratelimit-limit"].to_str().unwrap(), limit.to_string());
+                if allowed {
+                    prop_assert!(headers.get(header::RETRY_AFTER).is_none());
+                } else {
+                    prop_assert_eq!(headers["ratelimit-remaining"].to_str().unwrap(), "0");
+                    let retry_after: u64 = headers[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
+                    prop_assert!(retry_after >= 1);
+                }
+            }
+        }
+    }
 }

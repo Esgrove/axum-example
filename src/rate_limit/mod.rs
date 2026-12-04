@@ -335,4 +335,83 @@ mod tests {
         let attrs = first_u64_attributes(metric);
         assert_eq!(string_attribute(&attrs, "area"), "admin");
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+        use std::collections::{HashMap, VecDeque};
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn sliding_window_matches_reference_model(
+                max_requests in 1_usize..=6,
+                window_ms in 100_u64..=2_000,
+                max_buckets in 1_usize..=4,
+                steps in prop::collection::vec((0_u8..6, 0_u64..600), 1..40),
+            ) {
+                let window = Duration::from_millis(window_ms);
+                let limiter = RateLimiter::with_max_client_buckets(
+                    RateLimitConfig {
+                        enabled: true,
+                        max_requests,
+                        window,
+                    },
+                    max_buckets,
+                );
+                let origin = Instant::now();
+                let mut elapsed_ms = 0_u64;
+                let mut model: HashMap<String, VecDeque<u64>> = HashMap::new();
+
+                for (client_id, delta_ms) in steps {
+                    elapsed_ms = elapsed_ms.saturating_add(delta_ms);
+                    let now = origin
+                        .checked_add(Duration::from_millis(elapsed_ms))
+                        .expect("monotonic test timestamp");
+                    let key = format!("client-{client_id}");
+
+                    let decision = limiter.check(&key, now);
+
+                    // Mirror bucket eviction and cap enforcement in the reference model.
+                    let cutoff_ms = elapsed_ms.saturating_sub(window_ms);
+                    if !model.contains_key(&key) && model.len() >= max_buckets {
+                        model.retain(|_, entries| {
+                            while entries.front().is_some_and(|&ts| ts <= cutoff_ms && elapsed_ms >= window_ms) {
+                                entries.pop_front();
+                            }
+                            !entries.is_empty()
+                        });
+                    }
+
+                    let capped = !model.contains_key(&key) && model.len() >= max_buckets;
+                    if capped {
+                        prop_assert!(!decision.allowed);
+                        prop_assert_eq!(decision.remaining, 0);
+                        prop_assert!(limiter.tracked_clients() <= max_buckets);
+                        continue;
+                    }
+
+                    let entries = model.entry(key).or_default();
+                    while entries.front().is_some_and(|&ts| ts <= cutoff_ms && elapsed_ms >= window_ms) {
+                        entries.pop_front();
+                    }
+                    let used = entries.len();
+                    if used < max_requests {
+                        entries.push_back(elapsed_ms);
+                        prop_assert!(decision.allowed);
+                        prop_assert_eq!(decision.remaining, max_requests.saturating_sub(used.saturating_add(1)));
+                    } else {
+                        prop_assert!(!decision.allowed);
+                        prop_assert_eq!(decision.remaining, 0);
+                        prop_assert!(decision.reset_after <= window);
+                    }
+                    prop_assert!(limiter.tracked_clients() <= max_buckets);
+                }
+            }
+        }
+    }
 }

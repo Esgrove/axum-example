@@ -377,4 +377,53 @@ mod tests {
         assert!(tool.body_json.is_none());
         assert_eq!(tool.body_text.as_deref(), Some("service unavailable"));
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn normalise_path_component_rejects_reserved_or_whitespace_inputs(input in "\\PC{0,64}") {
+                let result = normalise_path_component(&input, "id");
+                let should_reject = input.is_empty()
+                    || matches!(input.as_str(), "." | "..")
+                    || input.contains(['/', '\\', '?', '#', '%'])
+                    || input.chars().any(|ch| ch.is_control() || ch.is_whitespace());
+                prop_assert_eq!(result.is_err(), should_reject);
+                if let Ok(cleaned) = result {
+                    prop_assert_eq!(cleaned, input);
+                }
+            }
+
+            #[test]
+            fn insert_request_headers_always_strips_sensitive_headers(
+                auth in "[a-zA-Z0-9 ._-]{1,24}",
+                cookie in "[a-zA-Z0-9=;_-]{1,24}",
+                forwarded in "[0-9a-fA-F.:, ]{1,24}",
+                safe in "[a-zA-Z0-9._-]{1,24}",
+            ) {
+                let mut headers = BTreeMap::new();
+                headers.insert("Authorization".to_string(), auth);
+                headers.insert("Cookie".to_string(), cookie);
+                headers.insert("X-Forwarded-For".to_string(), forwarded);
+                headers.insert("x-custom-safe".to_string(), safe.clone());
+
+                let mut target = HeaderMap::new();
+                insert_request_headers(&mut target, headers).expect("valid header values");
+                prop_assert!(target.get(AUTHORIZATION).is_none());
+                prop_assert!(target.get(COOKIE).is_none());
+                prop_assert!(target.get(X_FORWARDED_FOR).is_none());
+                prop_assert_eq!(
+                    target.get("x-custom-safe").and_then(|value| value.to_str().ok()),
+                    Some(safe.as_str())
+                );
+            }
+        }
+    }
 }

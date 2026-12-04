@@ -240,4 +240,34 @@ mod tests {
         let gauge = metric_named(&resource_metrics, "axum_example_http_in_progress_requests");
         assert_eq!(route_gauge_values(gauge), BTreeMap::from([("/health".to_string(), 0)]));
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn ensure_request_id_keeps_valid_header_and_replaces_oversized_or_empty(
+                candidate in "[!-~]{0,160}",
+            ) {
+                let mut request = Request::builder()
+                    .header("x-request-id", &candidate)
+                    .body(Body::empty())
+                    .expect("printable ASCII header should build");
+                let resolved = ensure_request_id(&mut request);
+                let resolved_str = resolved.to_str().expect("resolved id should be valid ASCII");
+                if !candidate.is_empty() && candidate.len() <= MAX_REQUEST_ID_LEN {
+                    prop_assert_eq!(resolved_str, candidate.as_str());
+                } else {
+                    prop_assert_eq!(resolved_str.len(), 32);
+                    prop_assert!(resolved_str.chars().all(|ch| ch.is_ascii_hexdigit()));
+                }
+            }
+        }
+    }
 }

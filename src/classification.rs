@@ -153,4 +153,38 @@ mod tests {
         assert_eq!(ErrorKind::from_status(504), Some(ErrorKind::Timeout));
         assert_eq!(ErrorKind::from_status(600), None);
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn classify_route_always_returns_a_bounded_label(path in "\\PC{0,128}") {
+                let label = classify_route(&path);
+                prop_assert!(ROUTE_LABELS.contains(&label));
+            }
+
+            #[test]
+            fn classify_rate_limit_area_always_returns_a_bounded_area(path in "\\PC{0,128}") {
+                let area = classify_rate_limit_area(&path);
+                prop_assert!(RATE_LIMIT_AREAS.contains(&area));
+            }
+
+            #[test]
+            fn error_kind_matches_http_status_ranges(status in any::<u16>()) {
+                let kind = ErrorKind::from_status(status);
+                if (400..=599).contains(&status) {
+                    prop_assert!(kind.is_some());
+                } else {
+                    prop_assert_eq!(kind, None);
+                }
+            }
+        }
+    }
 }

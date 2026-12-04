@@ -246,4 +246,74 @@ mod tests {
         assert_eq!(normalize_env_value("   \n\t "), None);
         assert_eq!(normalize_env_value(" value\n"), Some("value".to_string()));
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn truncate_at_char_boundary_preserves_utf8_prefix_and_bounds(
+                input in "\\PC{0,128}",
+                limit in 0_usize..=160,
+                marker in ".{0,8}",
+            ) {
+                let output = truncate_at_char_boundary(&input, limit, &marker);
+                if input.len() <= limit {
+                    prop_assert_eq!(output, input);
+                } else {
+                    prop_assert!(output.ends_with(&marker));
+                    let prefix_len = output.len().saturating_sub(marker.len());
+                    let prefix = output.get(..prefix_len).expect("valid prefix slice");
+                    prop_assert!(prefix.len() <= limit);
+                    prop_assert!(input.starts_with(prefix));
+                    if let Some(next_char) = input.get(prefix.len()..).and_then(|rest| rest.chars().next()) {
+                        prop_assert!(prefix.len().saturating_add(next_char.len_utf8()) > limit);
+                    }
+                }
+            }
+
+            #[test]
+            fn get_address_round_trips_any_ipv4_or_ipv6_with_padding(
+                is_v6 in prop::bool::ANY,
+                octets in any::<[u8; 4]>(),
+                segments in any::<[u16; 8]>(),
+                port in any::<u16>(),
+                leading_spaces in 0_usize..=3,
+                trailing_spaces in 0_usize..=3,
+            ) {
+                let ip = if is_v6 {
+                    IpAddr::V6(Ipv6Addr::from(segments))
+                } else {
+                    IpAddr::V4(Ipv4Addr::from(octets))
+                };
+                let padded = format!("{}{}{}", " ".repeat(leading_spaces), ip, " ".repeat(trailing_spaces));
+                let parsed = get_address(Some(padded), port).expect("valid IP should parse");
+                prop_assert_eq!(parsed, SocketAddr::new(ip, port));
+            }
+
+            #[test]
+            fn saturating_counters_match_u64_saturating_ops(initial in any::<u64>()) {
+                let inc = AtomicU64::new(initial);
+                prop_assert_eq!(increment_saturating(&inc), initial.saturating_add(1));
+
+                let dec = AtomicU64::new(initial);
+                prop_assert_eq!(decrement_saturating(&dec), initial.saturating_sub(1));
+            }
+
+            #[test]
+            fn duration_millis_saturates_monotonically(secs in any::<u64>(), nanos in 0_u32..1_000_000_000) {
+                let duration = Duration::new(secs, nanos);
+                let millis = duration_millis(duration);
+                let expected = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+                prop_assert_eq!(millis, expected);
+            }
+        }
+    }
 }

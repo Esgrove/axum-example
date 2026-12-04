@@ -218,6 +218,36 @@ mod tests {
         assert!(ITEM_ID_RANGE.contains(&Item::new_with_random_id("random".into()).id));
     }
 
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn item_new_accepts_exactly_item_id_range(name in ".{0,32}", id in any::<u64>()) {
+                let result = Item::new(name.clone(), id);
+                if ITEM_ID_RANGE.contains(&id) {
+                    let item = result.expect("in-range id should succeed");
+                    prop_assert_eq!(item.id, id);
+                    prop_assert_eq!(item.name, name);
+                } else {
+                    prop_assert!(result.is_err());
+                }
+            }
+
+            #[test]
+            fn environment_and_log_format_never_panic_on_arbitrary_strings(input in "\\PC{0,64}") {
+                let _ = input.parse::<Environment>();
+                let _ = input.parse::<LogFormat>();
+            }
+        }
+    }
+
     #[tokio::test]
     async fn api_key_extractor_accepts_valid_key_and_rejects_others() {
         let state = AppState::new_shared(Config::default());

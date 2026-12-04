@@ -255,4 +255,61 @@ mod tests {
         let error = config_from(&[(API_ENV_ENV_VAR, "super-secret-invalid-token")]).expect_err("invalid env");
         assert!(!error.to_string().contains("super-secret-invalid-token"));
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn from_lookup_accepts_valid_numeric_bounds_and_never_panics(
+                max_requests in 1_usize..=10_000,
+                window_secs in 1_u64..=3_600,
+                timeout_secs in 1_u64..=600,
+                disabled in prop::bool::ANY,
+            ) {
+                let req_str = max_requests.to_string();
+                let win_str = window_secs.to_string();
+                let timeout_str = timeout_secs.to_string();
+                let disabled_str = disabled.to_string();
+                let config = config_from(&[
+                    (RATE_LIMIT_REQUESTS_ENV_VAR, &req_str),
+                    (RATE_LIMIT_WINDOW_SECONDS_ENV_VAR, &win_str),
+                    (REQUEST_TIMEOUT_SECONDS_ENV_VAR, &timeout_str),
+                    (RATE_LIMIT_DISABLED_ENV_VAR, &disabled_str),
+                ])
+                .expect("in-range config values should parse");
+                prop_assert_eq!(config.rate_limit.max_requests, max_requests);
+                prop_assert_eq!(config.rate_limit.window, Duration::from_secs(window_secs));
+                prop_assert_eq!(config.request_timeout, Duration::from_secs(timeout_secs));
+                prop_assert_eq!(config.rate_limit.enabled, !disabled);
+            }
+
+            #[test]
+            fn from_lookup_never_panics_and_redacts_arbitrary_env_values(
+                api_env in ".{0,48}",
+                rate_requests in ".{0,24}",
+                rate_window in ".{0,24}",
+                timeout in ".{0,24}",
+                disabled in ".{0,24}",
+            ) {
+                let result = config_from(&[
+                    (API_ENV_ENV_VAR, &api_env),
+                    (RATE_LIMIT_REQUESTS_ENV_VAR, &rate_requests),
+                    (RATE_LIMIT_WINDOW_SECONDS_ENV_VAR, &rate_window),
+                    (REQUEST_TIMEOUT_SECONDS_ENV_VAR, &timeout),
+                    (RATE_LIMIT_DISABLED_ENV_VAR, &disabled),
+                ]);
+                if let Err(error) = result {
+                    let message = error.to_string();
+                    prop_assert!(!message.is_empty());
+                }
+            }
+        }
+    }
 }

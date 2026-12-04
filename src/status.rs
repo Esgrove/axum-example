@@ -269,6 +269,36 @@ mod tests {
         assert_eq!(health_status(&status.health), HealthStatus::Healthy);
     }
 
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn env_var_status_counts_match_lookup_predicate(
+                present_flags in prop::collection::vec(prop::bool::ANY, REPORTED_ENV_VARS.len()),
+            ) {
+                let status = env_var_status(|name| {
+                    REPORTED_ENV_VARS
+                        .iter()
+                        .position(|&candidate| candidate == name)
+                        .and_then(|idx| present_flags.get(idx).copied())
+                        .filter(|&present| present)
+                        .map(|_| "set".to_string())
+                });
+                let expected_available = present_flags.iter().filter(|&&present| present).count();
+                prop_assert_eq!(status.total, REPORTED_ENV_VARS.len());
+                prop_assert_eq!(status.variables.len(), REPORTED_ENV_VARS.len());
+                prop_assert_eq!(status.total_available, expected_available);
+            }
+        }
+    }
+
     #[test]
     fn env_var_status_reports_names_only() {
         let status = env_var_status(|name| (name == API_KEY_ENV_VAR).then(|| "secret".to_string()));

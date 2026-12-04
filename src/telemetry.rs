@@ -687,4 +687,57 @@ mod tests {
         assert!(!prefix_body.contains("area=\"mcp\""));
         assert!(prefix_body.contains("area=\"public\""));
     }
+
+    mod proptests {
+        use super::*;
+        use proptest::prelude::*;
+
+        const ALLOWED_METHODS: &[&str] = &[
+            "GET",
+            "HEAD",
+            "POST",
+            "PUT",
+            "DELETE",
+            "CONNECT",
+            "OPTIONS",
+            "TRACE",
+            "PATCH",
+            UNKNOWN_METHOD,
+        ];
+        const ALLOWED_STATUS_CLASSES: &[&str] = &["1xx", "2xx", "3xx", "4xx", "5xx", "unknown"];
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn normalized_method_is_always_bounded(method in "\\PC{0,64}") {
+                let label = normalized_method(&method);
+                prop_assert!(ALLOWED_METHODS.contains(&label));
+            }
+
+            #[test]
+            fn status_class_is_always_bounded(status in any::<u16>()) {
+                let class = status_class(status);
+                prop_assert!(ALLOWED_STATUS_CLASSES.contains(&class));
+            }
+
+            #[test]
+            fn otlp_metrics_enabled_iff_any_endpoint_has_non_whitespace(
+                metrics_endpoint in prop::option::of("\\PC{0,48}"),
+                generic_endpoint in prop::option::of("\\PC{0,48}"),
+            ) {
+                let expected = metrics_endpoint.as_deref().is_some_and(|value| !value.trim().is_empty())
+                    || generic_endpoint.as_deref().is_some_and(|value| !value.trim().is_empty());
+                let actual = otlp_metrics_enabled(|name| match name {
+                    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT_ENV_VAR => metrics_endpoint.clone(),
+                    OTEL_EXPORTER_OTLP_ENDPOINT_ENV_VAR => generic_endpoint.clone(),
+                    _ => None,
+                });
+                prop_assert_eq!(actual, expected);
+            }
+        }
+    }
 }
