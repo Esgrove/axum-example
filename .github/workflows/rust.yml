@@ -7,30 +7,43 @@ on:
     paths:
       - ".github/workflows/rust.yml"
       - "**.rs"
+      - "**.sh"
       - ".cargo/**"
       - ".dockerignore"
       - "Cargo.lock"
       - "Cargo.toml"
       - "clippy.toml"
+      - "docs/openapi/**"
       - "Dockerfile"
+      - "fuzz/**"
   pull_request:
     paths:
       - ".github/workflows/rust.yml"
       - "**.rs"
+      - "**.sh"
       - ".cargo/**"
       - ".dockerignore"
       - "Cargo.lock"
       - "Cargo.toml"
       - "clippy.toml"
+      - "docs/openapi/**"
       - "Dockerfile"
+      - "fuzz/**"
 
 # Cancel previous runs for PRs but not pushes to main
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   format:
@@ -45,8 +58,29 @@ jobs:
           toolchain: stable
           components: rustfmt
 
-      - name: Format
+      - name: Check root formatting
         run: cargo fmt --check --verbose
+
+      - name: Check fuzz workspace formatting
+        run: cargo fmt --manifest-path fuzz/Cargo.toml --check --verbose
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@v7
+
+      - name: Install shfmt and shellcheck
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck shfmt
+
+      - name: Check shell formatting
+        run: shfmt -d -i 4 -ci -sr common.sh docker-build.sh docker-run.sh fuzz.sh mutants.sh test-routes.sh update-crates.sh
+
+      - name: Lint shell scripts
+        run: shellcheck -x common.sh docker-build.sh docker-run.sh fuzz.sh mutants.sh test-routes.sh update-crates.sh
 
   build:
     runs-on: ubuntu-latest
@@ -62,18 +96,29 @@ jobs:
 
       - name: Set up cargo cache
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            fuzz
 
       # Build, lint, and test share one runner so they reuse the same cache and compiled dependencies.
       - name: Build
-        run: cargo build --all-targets
+        run: cargo build --locked --all-targets
 
-      - name: Test
-        run: cargo test --no-fail-fast
+      - name: Check fuzz targets
+        run: cargo check --locked --manifest-path fuzz/Cargo.toml --bins
 
-      - name: Lint
-        # Fail on any warning, including in tests and the build script.
-        # https://doc.rust-lang.org/stable/clippy/usage.html
-        run: cargo clippy --all-targets -- -Dwarnings
+      - name: Lint default features
+        run: cargo clippy --locked --all-targets -- -Dwarnings
+
+      - name: Lint all features
+        run: cargo clippy --locked --all-targets --all-features -- -Dwarnings
+
+      - name: Test default features
+        run: cargo test --locked --no-fail-fast
+
+      - name: Test all features
+        run: cargo test --locked --all-features --no-fail-fast
 
   docker:
     runs-on: ubuntu-latest
@@ -89,9 +134,43 @@ jobs:
         with:
           context: .
           target: axum-runtime
+          load: true
           push: false
           tags: axum-runtime:ci
           build-args: |
             DEPLOY_TAG=ci-${{ github.sha }}
+            GIT_COMMIT=${{ github.sha }}
+            GIT_BRANCH=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Smoke-test Docker container
+        env:
+          EXPECT_COMMIT: ${{ github.sha }}
+          EXPECT_DEPLOY_TAG: ci-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          container_name="axum-example-ci-smoke"
+          cleanup() {
+            docker rm -f "$container_name" > /dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run --detach \
+            --name "$container_name" \
+            --publish 127.0.0.1:8080:8080 \
+            axum-runtime:ci
+
+          for _ in $(seq 1 15); do
+            if curl -fs http://127.0.0.1:8080/health > /dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          ./test-routes.sh \
+            --url http://127.0.0.1 \
+            --port 8080 \
+            --silent \
+            --expect-commit "$EXPECT_COMMIT" \
+            --expect-deploy-tag "$EXPECT_DEPLOY_TAG"

@@ -1,0 +1,82 @@
+name: Mutants
+
+on:
+  schedule:
+    # Weekly overnight run on Wednesday at 03:00 UTC.
+    - cron: "0 3 * * 3"
+  workflow_dispatch:
+    inputs:
+      file:
+        description: "Optional file glob filter (empty runs the full configured suite)"
+        required: false
+        default: ""
+        type: string
+      proptest_cases:
+        description: "PROPTEST_CASES override per property during mutation testing"
+        required: false
+        default: "16"
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mutants:
+    name: Mutants Shard ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # cargo-mutants expects zero-based shard indices (`0/N` through `(N-1)/N`).
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-mutants and cargo-nextest
+        run: cargo install --locked cargo-mutants cargo-nextest
+
+      - name: Run mutation tests
+        env:
+          MUTANTS_FILE: ${{ inputs.file || '' }}
+          MUTANTS_PROPTEST_CASES: ${{ inputs.proptest_cases || '16' }}
+          MUTANTS_SHARD: ${{ matrix.shard }}/4
+        run: |
+          set -euo pipefail
+          args=(--require --proptest-cases "$MUTANTS_PROPTEST_CASES" --shard "$MUTANTS_SHARD" --jobs 2)
+          if [ -n "$MUTANTS_FILE" ]; then
+            args+=(--file "$MUTANTS_FILE")
+          fi
+          ./mutants.sh "${args[@]}"
+
+      - name: Upload mutation results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: axum-example-mutants-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            mutants.out/missed.txt
+            mutants.out/timeout.txt
+            mutants.out/outcomes.json
+          if-no-files-found: ignore
+          retention-days: 14

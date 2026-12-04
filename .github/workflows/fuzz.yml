@@ -1,0 +1,74 @@
+name: Fuzz
+
+on:
+  schedule:
+    # Weekly overnight run on Monday at 03:00 UTC.
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      fuzz_time:
+        description: "Seconds to fuzz each target"
+        required: false
+        default: "120"
+        type: string
+      target:
+        description: "Optional single fuzz target name (empty runs all targets)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fuzz:
+    name: Fuzz Targets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@v7
+
+      - name: Set up nightly Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: nightly
+
+      - name: Cache fuzz workspace dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo install --locked cargo-fuzz
+
+      - name: Run fuzz targets
+        env:
+          FUZZ_TIME: ${{ inputs.fuzz_time || '120' }}
+          FUZZ_TARGET: ${{ inputs.target || '' }}
+        run: |
+          set -euo pipefail
+          args=(--require --fuzz-time "$FUZZ_TIME")
+          if [ -n "$FUZZ_TARGET" ]; then
+            args+=(--target "$FUZZ_TARGET")
+          fi
+          ./fuzz.sh "${args[@]}"
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: axum-example-fuzz-artifacts-${{ github.run_id }}
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 14

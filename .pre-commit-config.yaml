@@ -15,6 +15,7 @@ repos:
         priority: 1
       - id: check-shebang-scripts-are-executable
         priority: 1
+        exclude: \.rs$
       - id: check-symlinks
         priority: 1
       - id: check-toml
@@ -38,7 +39,7 @@ repos:
     hooks:
       - id: shfmt
         name: shfmt
-        entry: shfmt -w
+        entry: shfmt -w -i 4 -ci -sr
         language: system
         types: [shell]
         priority: 1
@@ -50,29 +51,45 @@ repos:
         types: [shell]
         priority: 2
 
+      - id: actionlint
+        name: actionlint
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
+        priority: 2
+
       - id: rust-fmt
         name: cargo fmt
-        description: Run cargo fmt on files included in the commit.
+        description: Run cargo fmt on the main crate.
         entry: cargo fmt
         pass_filenames: false
         language: system
-        types: [file, rust]
+        files: ^((src|tests)/.*\.rs|build\.rs)$
+        priority: 1
+
+      - id: fuzz-fmt
+        name: cargo fmt (fuzz)
+        description: Run cargo fmt on the standalone fuzz workspace.
+        entry: cargo fmt --manifest-path fuzz/Cargo.toml
+        pass_filenames: false
+        language: system
+        files: ^fuzz/.*\.rs$
         priority: 1
 
       - id: rust-clippy
         name: cargo clippy
-        description: Run cargo clippy with warnings as errors.
-        entry: cargo clippy --all-targets -- -Dwarnings
+        description: Run cargo clippy with warnings as errors across all targets and features.
+        entry: cargo clippy --locked --all-targets --all-features -- -Dwarnings
         pass_filenames: false
         language: system
-        files: ^(src/.*\.rs|Cargo\.(toml|lock))$
+        files: ^((src|tests)/.*\.rs|build\.rs|Cargo\.(toml|lock)|clippy\.toml)$
         priority: 2
 
-      - id: rust-test
-        name: cargo test
-        description: Run the Rust test suite.
-        entry: cargo test
+      - id: fuzz-check
+        name: cargo check (fuzz)
+        description: Verify standalone fuzz targets compile with stable Rust.
+        entry: cargo check --locked --manifest-path fuzz/Cargo.toml --bins
         pass_filenames: false
         language: system
-        files: ^(src/.*\.rs|Cargo\.(toml|lock))$
-        priority: 3
+        files: ^(src/.*\.rs|Cargo\.(toml|lock)|fuzz/.*)$
+        priority: 2
