@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde_json::json;
 
 use crate::config::{
@@ -24,6 +24,15 @@ use crate::schemas::{
 };
 use crate::utils::{decrement_saturating, duration_millis, increment_saturating, read_environment_variable};
 use crate::version;
+
+/// Milliseconds in one second, used to compute cumulative uptime seconds.
+const MILLISECONDS_PER_SECOND: u64 = 1_000;
+/// Seconds in one minute, used to compute cumulative uptime minutes.
+const SECONDS_PER_MINUTE: u64 = 60;
+/// Minutes in one hour, used to compute cumulative uptime hours.
+const MINUTES_PER_HOUR: u64 = 60;
+/// Hours in one day, used to compute cumulative uptime days.
+const HOURS_PER_DAY: u64 = 24;
 
 /// Env vars whose presence `/status` reports.
 ///
@@ -44,7 +53,7 @@ pub const REPORTED_ENV_VARS: &[&str] = &[
 #[derive(Debug)]
 pub struct StatusService {
     start_time: Instant,
-    start_time_utc: DateTime<Utc>,
+    start_time_utc: Timestamp,
     requests_total: AtomicU64,
     requests_in_progress: AtomicU64,
     requests_errors: AtomicU64,
@@ -63,7 +72,7 @@ impl StatusService {
     pub fn new() -> Self {
         Self {
             start_time: Instant::now(),
-            start_time_utc: Utc::now(),
+            start_time_utc: Timestamp::now(),
             requests_total: AtomicU64::new(0),
             requests_in_progress: AtomicU64::new(0),
             requests_errors: AtomicU64::new(0),
@@ -117,17 +126,20 @@ impl StatusService {
     #[must_use]
     pub fn check_uptime(&self) -> HealthCheck {
         let uptime_ms = duration_millis(self.start_time.elapsed());
-        let uptime_sec = uptime_ms / 1000;
+        let uptime_sec = uptime_ms / MILLISECONDS_PER_SECOND;
+        let uptime_min = uptime_sec / SECONDS_PER_MINUTE;
+        let uptime_hours = uptime_min / MINUTES_PER_HOUR;
+        let uptime_days = uptime_hours / HOURS_PER_DAY;
         HealthCheck {
             healthy: true,
             status: "ok".to_string(),
             metrics: json!({
                 "uptimeMs": uptime_ms,
                 "uptimeSec": uptime_sec,
-                "uptimeMin": uptime_sec / 60,
-                "uptimeHours": uptime_sec / 3600,
-                "uptimeDays": uptime_sec / 86_400,
-                "startTimeISO": self.start_time_utc.to_rfc3339_opts(SecondsFormat::Millis, true),
+                "uptimeMin": uptime_min,
+                "uptimeHours": uptime_hours,
+                "uptimeDays": uptime_days,
+                "startTimeISO": format!("{:.3}", self.start_time_utc),
             }),
         }
     }
@@ -191,7 +203,7 @@ pub const fn health_status(summary: &HealthSummary) -> HealthStatus {
 /// Current UTC time in RFC 3339 format with millisecond precision.
 #[must_use]
 pub fn now_rfc3339() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    format!("{:.3}", Timestamp::now())
 }
 
 /// Report the presence of every name in [`REPORTED_ENV_VARS`] using `lookup`.

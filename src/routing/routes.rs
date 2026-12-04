@@ -15,7 +15,7 @@ use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::WithRejection;
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 
 use crate::errors::ApiError;
 use crate::logging::{log_debug, log_info};
@@ -43,7 +43,7 @@ use crate::version;
     )
 )]
 pub async fn root() -> Json<MessageResponse> {
-    let datetime = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let datetime = format!("{:.0}", Timestamp::now());
     log_debug!("Root: {datetime}");
     Json(MessageResponse::new(format!("{} {datetime}", version::PACKAGE_NAME)))
 }

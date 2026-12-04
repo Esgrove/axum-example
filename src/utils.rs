@@ -140,10 +140,7 @@ pub fn truncate_at_char_boundary(input: &str, limit: usize, marker: &str) -> Str
     if input.len() <= limit {
         return input.to_string();
     }
-    let mut end = limit;
-    while end > 0 && !input.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
+    let end = input.floor_char_boundary(limit);
     let mut truncated = input.get(..end).unwrap_or_default().to_string();
     truncated.push_str(marker);
     truncated

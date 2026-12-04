@@ -19,11 +19,11 @@ use utoipa::OpenApi;
 use utoipa_rapidoc::RapiDoc;
 use utoipa_redoc::{Redoc, Servable};
 use utoipa_scalar::{Scalar, Servable as ScalarServable};
-use utoipa_swagger_ui::SwaggerUi;
+use utoipa_swagger_ui::{Config as SwaggerConfig, SwaggerUi};
 
 use crate::mcp;
 use crate::middleware::request_telemetry_middleware;
-use crate::openapi::ApiDoc;
+use crate::openapi::{self, ApiDoc};
 use crate::rate_limit::rate_limit_middleware;
 use crate::routing::{admin, routes};
 use crate::schemas::ErrorResponse;
@@ -108,14 +108,15 @@ fn add_shared_middleware(router: Router<SharedState>, shared_state: &SharedState
         .with_state(Arc::clone(shared_state))
 }
 
-/// Mount the `OpenAPI` documentation UIs and the raw spec.
+/// Mount the `OpenAPI` documentation UIs and the explicit raw JSON spec route.
 ///
-/// Every renderer reads the same spec.
-/// Swagger UI is served at `/doc` and also serves the raw spec at `/api-docs/openapi.json`.
-/// Redoc is at `/redoc`, `RapiDoc` at `/rapidoc`, and Scalar at `/docs` with a `/scalar` alias.
+/// Every renderer reads the same spec served at `/api-docs/openapi.json`.
+/// Swagger UI is at `/doc`, Redoc at `/redoc`, `RapiDoc` at `/rapidoc`,
+/// and Scalar at `/docs` with a `/scalar` alias.
 fn add_docs_routes(router: Router<SharedState>) -> Router<SharedState> {
     router
-        .merge(SwaggerUi::new("/doc").url("/api-docs/openapi.json", ApiDoc::openapi()))
+        .route("/api-docs/openapi.json", get(openapi::openapi_json))
+        .merge(SwaggerUi::new("/doc").config(SwaggerConfig::from("/api-docs/openapi.json")))
         .merge(Redoc::with_url("/redoc", ApiDoc::openapi()))
         .merge(RapiDoc::new("/api-docs/openapi.json").path("/rapidoc"))
         .merge(Scalar::with_url("/docs", ApiDoc::openapi()))
