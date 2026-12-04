@@ -1,6 +1,8 @@
-# Docker will not copy these files to the container
-# https://docs.docker.com/build/building/context/#dockerignore-files
-.cargo
-.idea
-.vscode
-/target
+# Allowlist Docker build context so only files required to compile the binary are sent.
+# Git metadata is passed via build arguments rather than copying `.git/`.
+**
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src/**
+!docs/openapi/**

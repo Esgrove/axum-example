@@ -70,6 +70,7 @@ incremental = true
 lto = true
 # https://doc.rust-lang.org/rustc/codegen-options/index.html#codegen-units
 codegen-units = 1
+strip = true
 
 [lints.rust]
 missing_docs = "warn"

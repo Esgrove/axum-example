@@ -1,13 +1,11 @@
 # shellcheck shell=bash
-set -eo pipefail
+set -euo pipefail
 
-# Get absolute path to repo root
-REPO_ROOT=$(git rev-parse --show-toplevel || (cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) )
+# Shared shell helpers sourced by local build, run, test, fuzz, and mutation scripts.
+
+REPO_ROOT=$(git rev-parse --show-toplevel 2> /dev/null || (cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) )
 export REPO_ROOT
 
-# Check platform.
-# BSD (Mac) and GNU (Linux & Git for Windows) coreutils implementations differ in some details,
-# for example in the available command line options.
 case "$(uname -s)" in
     "Darwin")
         export BASH_PLATFORM="mac"
@@ -19,87 +17,82 @@ case "$(uname -s)" in
         export BASH_PLATFORM="linux"
         ;;
 esac
-export BASH_PLATFORM
 
-# Print a message in bold
+# Print a message in bold.
 print_bold() {
     printf "\e[1;49;37m%s\e[0m\n" "$1"
 }
 
-# Format text with green color
+# Format text with green color without a trailing newline.
 green() {
     printf "\e[1;49;32m%s\e[0m" "$1"
 }
 
-# Print a message with green color
+# Print a message with green color.
 print_green() {
     printf "\e[1;49;32m%s\e[0m\n" "$1"
 }
 
-# Print a message with cyan color
+# Print a message with cyan color.
 print_cyan() {
     printf "\e[1;49;36m%s\e[0m\n" "$1"
 }
 
-# Print a message with magenta color
+# Print a message with magenta color.
 print_magenta() {
     printf "\e[1;49;35m%s\e[0m\n" "$1"
 }
 
-# Format text with red color
+# Format text with red color without a trailing newline.
 red() {
     printf "\e[1;49;31m%s\e[0m" "$1"
 }
 
-# Print a message with red color
+# Print a message with red color.
 print_red() {
     printf "\e[1;49;31m%s\e[0m\n" "$1"
 }
 
-# Print a message with yellow color
+# Print a message with yellow color.
 print_yellow() {
     printf "\e[1;49;33m%s\e[0m\n" "$1"
 }
 
-# Print an error and exit the program
+# Print an error to stderr and exit with the optional status code (default 1).
 print_error_and_exit() {
-    print_red "ERROR: $1"
-    # use exit code if given as second argument, otherwise default to 1
+    print_red "ERROR: $1" >&2
     exit "${2:-1}"
 }
 
-# Print usage and exit the program. An optional error message can be given as well.
+# Print script usage text and exit, with an optional error message and exit code.
 # shellcheck disable=SC2120 # The message and exit code arguments are optional.
 print_usage_and_exit() {
-    if [ $# -eq 1 ]; then
-        print_red "ERROR: $1"
+    local code=0
+    if [ $# -ge 1 ] && [ -n "$1" ]; then
+        print_red "ERROR: $1" >&2
+        code="${2:-1}"
     fi
-    if [ -z "$USAGE" ]; then
-        print_red "No usage text provided in variable USAGE"
-    else
-        echo "$USAGE"
+    if [ -z "${USAGE:-}" ]; then
+        print_red "No usage text provided in variable USAGE" >&2
+        exit 1
     fi
-    # use exit code if given as second argument, otherwise default to 1
-    exit "${2:-1}"
+    echo "$USAGE"
+    exit "$code"
 }
 
-# Get the Rust executable name from Cargo.toml
-get_rust_executable_name() {
-    local executable
-    executable=$(awk -F'=' '/\[\[bin\]\]/,/name/ {if($1 ~ /name/) print $2}' Cargo.toml | tr -d ' "')
-    # If no name under [[bin]], get the package name
-    if [ -z "$executable" ]; then
-        executable=$(awk -F'=' '/\[package\]/,/name/ {if($1 ~ /name/) print $2}' Cargo.toml | tr -d ' "')
+# Ensure the Docker daemon is reachable without attempting to launch desktop apps.
+require_docker() {
+    if ! command -v docker > /dev/null 2>&1; then
+        print_error_and_exit "Docker CLI is not installed or not on PATH"
     fi
-    if [ "$BASH_PLATFORM" = windows ]; then
-        executable="${executable}.exe"
+    if ! docker info > /dev/null 2>&1; then
+        print_error_and_exit "Docker daemon is not running. Start Docker first and retry."
     fi
-    echo "$executable"
 }
 
-# if DRYRUN or DRY_RUN has been set, only print commands instead of running them
+# Run a command unless DRY_RUN or DRYRUN is set to true.
 run_command() {
-    if [ "$DRY_RUN" = true ] || [ "$DRYRUN" = true ]; then
+    if [ "${DRY_RUN:-false}" = true ] || [ "${DRYRUN:-false}" = true ]; then
         echo "DRYRUN: $*"
     else
         echo "Running: $*"
