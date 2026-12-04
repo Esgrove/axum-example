@@ -1,61 +1,91 @@
 # AGENTS.md
 
 Scoped to the Rust crate at `axum-example/`.
-This file gives agent-specific guidance for this generic Axum REST API example.
+This file is the canonical repository guidance for coding assistants.
+`CLAUDE.md` is a symlink to this file so Claude Code and other tools share one entry point.
+
+## Agent guidance and task routing
+
+Reusable rules, commands, and skills have one canonical home under `.agents/`.
+Edit those files, not the `.cursor/` or `.opencode/` symlink views.
+`.cursor/commands`, `.opencode/commands`, and `.cursor/skills` link to the corresponding `.agents/` directories.
+`.agents/skills/<name>/SKILL.md` links to `.agents/commands/<name>.md` for commands also exposed as skills.
+Each `.cursor/rules/*.mdc` links to its canonical `.agents/rules/*.md` file.
+
+When Plan Mode is active or when creating or adjusting an implementation plan,
+read and follow [`.agents/skills/plan-workflow/SKILL.md`](.agents/skills/plan-workflow/SKILL.md).
+
+Rules are loaded on demand and remain binding whenever their task applies:
+
+- Before writing or reviewing Rust, read [Rust style](.agents/rules/rust-style.md),
+  [code organization](.agents/rules/code-organization.md),
+  and [named constants](.agents/rules/no-magic-numbers.md).
+- For async work, task lifecycle, shared state, or tests, also read [async and state](.agents/rules/async-and-state.md).
+- Before adding or rewriting documentation or comments in any language,
+  read [comments](.agents/rules/comments.md).
+- For HTTP, MCP, CLI, configuration, library, or container contract changes,
+  read [breaking changes](.agents/rules/breaking-changes.md).
+- Before drafting commits or PRs, addressing review feedback, or publishing requested changes,
+  read [pull requests](.agents/rules/pull-requests.md).
+
+Available commands in `.agents/commands/`:
+
+- `/all-checks`: run the full verification suite,
+  with optional `check-only`, `coverage`, `fuzz`, `mutants`, and `docker` modes.
+- `/code-review`: evidence-based read-only review of current code or selected changes.
+- `/guidelines-review`: small behavior-preserving guideline cleanup, with optional `check-only` mode.
+- `/plan-workflow`: create or adjust an implementation plan with commit, test, guideline, and verification steps.
+- `/update-deps`: update Rust dependencies safely and adapt code to their release notes.
+- `/review-branch` and `/review-staged`: scoped change reviews.
+- `/commit`: split completed work into separate, logical local commits.
+- `/commit-message` and `/pr-description`: draft text without committing or publishing.
+- `/address-pr-comments`: validate feedback and make local fixes.
+  Publication requires an explicit `publish` argument or user instruction.
+- `/clean-merged`: explicitly requested, proof-based local branch/worktree cleanup.
+
+Read the relevant skill procedure when its task applies:
+
+- [Plan implementation work](.agents/skills/plan-workflow/SKILL.md)
+  whenever Plan Mode is active or when creating or adjusting plans.
+- [Run all checks](.agents/skills/all-checks/SKILL.md)
+  for full repository verification across Rust, fuzz, mutants, shell, and CI.
+- [Update dependencies](.agents/skills/update-deps/SKILL.md)
+  for safe Cargo dependency refreshes and release-note migrations.
+- [Create GitHub issues](.agents/skills/create-github-issue/SKILL.md) for requested tickets or sub-tasks.
+- [Audit documentation](.agents/skills/audit-docs/SKILL.md) for documentation drift after contract changes.
+- [Run and debug](.agents/skills/run-and-debug/SKILL.md) for local startup, listener, HTTP/MCP, and shutdown diagnosis.
+
+Reading or editing a workflow never authorizes executing its mutating operations.
 
 ## Project Overview
 
 `axum-example` is a personal learning template for a generic Axum REST API.
 It demonstrates production-shaped patterns while staying domain-neutral:
-request routing, OpenAPI docs, typed schemas and errors, API-key protected admin routes,
-structured logging, health and status checks, per-client rate limiting, graceful shutdown,
-OpenTelemetry metrics, and an embedded Model Context Protocol (MCP) server.
+request routing, OpenAPI docs with embedded Markdown descriptions, typed schemas and errors,
+API-key protected admin routes, structured logging (`pretty` or `json`), health and status checks,
+per-client sliding-window rate limiting, graceful shutdown with drain timeout,
+OpenTelemetry metrics with Prometheus `/metrics` scraping, an embedded Model Context Protocol (MCP) server,
+property-based testing (`proptest`), coverage-guided fuzzing (`fuzz/`), and mutation testing (`cargo-mutants`).
 
 The service is built on **axum 0.8** + **tokio** with Rust 2024 edition.
 Runtime configuration comes from environment variables,
-parsed once at startup into `Config` by `Config::from_env()`.
-Invalid values fail startup with a `ConfigError` instead of silently falling back to defaults:
+parsed once at startup into `Config` by `Config::from_env()` (delegating to `Config::from_lookup`).
+Invalid values fail startup with a redacted `ConfigError` instead of silently falling back to defaults:
 
 - `HOST` and `PORT` control the bind address.
-- `API_ENV` controls the runtime environment. `production` switches to JSON logs and hides the docs UIs.
+- `API_ENV` controls the runtime environment (`local`, `development`, `test`, `production`).
+  `production` hides the OpenAPI docs UIs and `/api-docs/openapi.json`.
+- `LOG_FORMAT` (or `--log-format`) selects `pretty` or `json` logs.
+  Defaults to `pretty` in `local` and `json` in all other environments.
 - `API_KEY` controls admin route authentication.
 - `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW_SECONDS`, and `RATE_LIMIT_DISABLED` configure rate limiting.
 - `REQUEST_TIMEOUT_SECONDS` sets the per-request timeout.
-- `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` enables OTLP metric export.
+- `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` enables OTLP metric export
+  (whitespace-only values are treated as unset).
 
-Local telemetry should work without a collector.
+Local telemetry works without a collector.
 The app always exposes Prometheus text metrics at `/metrics`,
 while OTLP push export stays disabled unless an OTLP endpoint is configured.
-
-## Planning
-
-When Plan Mode is active or when creating or adjusting an implementation plan,
-read and follow `.agents/skills/plan-workflow/SKILL.md`.
-
-## Agent Commands and Rules
-
-Reusable command prompts live in [`.agents/commands/`](.agents/commands/)
-and scoped rules live in [`.agents/rules/`](.agents/rules/).
-`.claude/commands`, `.cursor/commands`, and `.opencode/commands` link to `.agents/commands/`.
-Each `.agents/skills/<name>/SKILL.md` links to `.agents/commands/<name>.md`,
-so agents that discover slash commands as skills can use them.
-`.claude/rules` links to `.agents/rules/`,
-the `.mdc` files in `.cursor/rules/` link to its files because Cursor reads only `.mdc` rules there,
-and `opencode.json` loads them as opencode instructions.
-`CLAUDE.md` is a symlink to `AGENTS.md`.
-Edit only the canonical files in `.agents/` and `AGENTS.md`.
-
-- `/all-checks [check-only] [coverage] [docker] [routes]` runs the applicable verification suite
-  and fixes found issues by default. Add `check-only` to report without applying fixes.
-- `/code-review [changes|base=<ref>] [focus]` reviews current project code without editing.
-- `/guidelines-review [changes|path] [check-only]` applies small,
-  behavior-preserving organization and style fixes.
-- `/plan-workflow [goal or plan to adjust]` creates or adjusts an implementation plan.
-  The plan includes commit, test, guideline, and verification steps.
-- `/update-deps [dependency|all] [version] [check-only]` updates dependencies
-  and adapts the code to their release notes.
-- `/commit` splits completed work into logical commits using
-  [`.agents/rules/commit-messages.md`](.agents/rules/commit-messages.md).
 
 ## Build and Test Commands
 
@@ -63,197 +93,114 @@ After making code changes, always run:
 
 ```shell
 cargo fmt
-cargo clippy --all-targets -- -Dwarnings
-cargo test
+cargo fmt --manifest-path fuzz/Cargo.toml
+cargo check --locked --manifest-path fuzz/Cargo.toml --bins
+cargo clippy --locked --all-targets -- -Dwarnings
+cargo clippy --locked --all-targets --all-features -- -Dwarnings
+cargo test --locked
+cargo test --locked --all-features
 ```
 
-For coverage, run this when `cargo-llvm-cov` is installed:
+For deeper testing:
 
 ```shell
-cargo llvm-cov --all-targets
+# Deeper proptest sweep
+PROPTEST_CASES=1000 cargo test --locked --lib
+
+# Coverage-guided fuzzing (requires nightly toolchain + cargo-fuzz)
+./fuzz.sh --require --fuzz-time 30
+
+# Mutation testing against changes since main (requires cargo-mutants + cargo-nextest)
+./mutants.sh --require --in-diff main
+
+# Coverage (when cargo-llvm-cov is installed)
+cargo llvm-cov --locked --all-targets
 ```
 
-These commands are also represented in `.pre-commit-config.yaml` for `prek` / `pre-commit`.
-The hooks also format shell scripts with `shfmt` and lint them with `shellcheck -x`.
-It is faster to run the Cargo commands directly while iterating.
+These checks are also represented in `.pre-commit-config.yaml` for `prek` / `pre-commit`
+(`prek run -a`).
 
 ### Other useful commands
 
 ```shell
 # Run the server locally on http://127.0.0.1:3000
-cargo run --release
+cargo run --locked --release
 
-# Override log level
-cargo run --release -- --log debug
-RUST_LOG=debug cargo run --release
+# Override log level and format
+cargo run --locked --release -- --log debug --log-format json
+RUST_LOG=debug LOG_FORMAT=pretty cargo run --locked --release
 
 # Run one integration test file
-cargo test --test mcp
+cargo test --locked --test mcp
+cargo test --locked --test cli
 
-# Smoke-test the running server, including /status, rate limit headers, and /mcp
-./test-routes.sh
+# Smoke-test a running server, including /status, 405 handling, rate limit headers, and /mcp
+./test-routes.sh --timing
 
-# Build and run the Docker image locally
+# Build and run the Docker image locally on 127.0.0.1:8080
+./docker-build.sh
 ./docker-run.sh
-
-# Upgrade all crates, validate, and open a pull request
-./update-crates.sh
 ```
 
-## Code Organization
+Do not run `update-crates.sh` casually; it creates branches, modifies dependencies, and opens a pull request.
 
-All Rust source files should be organised in this order:
+## Commit Messages
 
-1. Module-level constants and statics
-2. Structs (public before private)
-3. Enums (public before private)
-4. Trait implementations and impl blocks (in the order structs/enums are defined)
-5. Public functions
-6. Private functions
-7. Tests module
+Use meaningful area prefixes:
 
-Within implementation blocks:
+- `api:` for Rust service runtime, HTTP/MCP/telemetry/rate-limit behavior, and tests.
+- `ci:` for GitHub Actions workflows, Dependabot, and `.pre-commit-config.yaml`.
+- `build:` for build scripts, Dockerfile, `.dockerignore`, shell scripts, fuzz/mutants tooling, and repo maintenance.
+- `docs:` for documentation-only changes.
 
-- Constructors and factory associated functions first
-  (`new`, `default`, `from_*`, and builder-style `with_*` methods that return `Self`).
-- After constructors, order the remaining items by visibility first, then by receiver kind.
-  Visibility takes precedence over receiver kind:
-  1. Public instance methods (`&self` / `&mut self`).
-  2. Public associated functions (no `self`).
-  3. Private instance methods.
-  4. Private associated functions.
+Never use `feat:`, `fix:`, `chore:`, or scoped `type(scope):` prefixes.
+Do not create commits, push, publish images, or open pull requests unless asked.
 
-## Code Style and Conventions
+## Code Organization and Style
 
-Prefer [Semantic Line Breaks](https://sembr.org/) for Markdown prose, comments, and doc comments.
-Treat this as a readability guideline, not a strict rule.
-New sentences should go to a new line unless the full sentence is short.
-Break text at natural sentence or clause boundaries.
+See [`.agents/rules/code-organization.md`](.agents/rules/code-organization.md),
+[`.agents/rules/rust-style.md`](.agents/rules/rust-style.md),
+[`.agents/rules/no-magic-numbers.md`](.agents/rules/no-magic-numbers.md),
+[`.agents/rules/async-and-state.md`](.agents/rules/async-and-state.md),
+and [`.agents/rules/comments.md`](.agents/rules/comments.md) for the full binding rules.
 
-- Rust 2024 edition.
-- Clippy denies `pedantic` and `nursery`,
-  plus a strict restriction list in `Cargo.toml`:
-  `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `arithmetic_side_effects`,
-  `string_slice`, `allow_attributes_without_reason`, and others.
-  `clippy.toml` relaxes `unwrap`, `expect`, `panic`, and indexing inside `#[cfg(test)]` code.
-  Integration test files in `tests/` opt out with a file-level `#![allow(..., reason = "...")]`.
-- `unsafe_code` is denied and `missing_docs` warns, so every public item needs a doc comment.
-- Do not use `unwrap()` or `expect()` in production code.
-  Use proper error handling, or `.expect("...")` in tests with a useful message.
-- Use saturating or checked arithmetic.
-  `utils::increment_saturating` and `utils::decrement_saturating` cover atomic counters.
-- Every `#[allow]` or `#[expect]` needs a `reason = "..."`.
-  Prefer `#[expect]` so the attribute fails once it is no longer needed.
-- Use `anyhow` for error propagation only in `main`.
-  Library code uses typed errors from `src/errors.rs` built with `thiserror`.
-- Route handlers return `Result<_, ApiError>`.
-  `ApiError` renders every failure as the shared `ErrorResponse` JSON body,
-  so do not build ad-hoc error tuples in handlers.
-- Use `clap` derive macros for CLI argument parsing.
-- Use `strum` derives (`EnumString`, `Display`) instead of hand-written `FromStr` / `Display` impls.
-- Use `serde` derives for public response/request types.
-- Use `utoipa::ToSchema` for OpenAPI-visible types so they show up in the docs UI.
-- Use descriptive variable and function names. Prefer full names over abbreviations.
-- Document public structs, enums, and functions with a doc comment explaining purpose
-  and any non-obvious behavior or side effects.
-- Avoid section divider or banner comments.
-  Use a normal doc comment on the first item of a section,
-  or split the section into its own module.
-- All `use` imports go at the top of the file. Never import inside functions.
+Key highlights:
+
+- Rust 2024 edition with `unsafe_code = "forbid"` everywhere, including tests and `build.rs`.
+- Strict `pedantic`, `nursery`, and panic-avoidance Clippy lints (`unwrap_used`, `expect_used`, `panic`,
+  `indexing_slicing`, `arithmetic_side_effects`, `string_slice`, `allow_attributes_without_reason`).
+- Prefer `#[expect(..., reason = "...")]` over `#[allow]`.
+- Keep `src/lib.rs` narrow: private implementation modules with explicit `pub use` re-exports
+  plus `pub mod logging; pub mod utils; pub mod version;` and opt-in `#[cfg(feature = "fuzzing")] #[doc(hidden)] pub mod fuzz_support;`.
 
 ## Application Structure
 
 The crate has a library target (`src/lib.rs`) and a thin binary (`src/main.rs`).
-`main.rs` owns CLI parsing, logging bootstrap, config loading, process startup, and graceful shutdown.
-Everything else lives in the library so the integration tests in `tests/` can import it.
+`main.rs` owns CLI parsing, logging bootstrap, config loading, eager signal installation, server startup,
+bounded graceful shutdown (`SHUTDOWN_DRAIN_TIMEOUT`), and telemetry flush.
+Everything else lives in the library so integration tests in `tests/` can import it.
 
-Reusable application pieces live in focused modules:
+- `src/classification.rs`: bounded route, rate-limit area, and error-kind classification.
+- `src/config.rs`: `Config`, `RateLimitConfig`, and injectable `Config::from_lookup`.
+- `src/errors.rs`: redacted `ConfigError` and `ApiError` rendered via `ErrorResponse`.
+- `src/fuzz_support.rs`: opt-in `fuzzing`-feature entrypoints for the standalone `fuzz/` workspace.
+- `src/logging.rs`: structured logging setup (`pretty`/`json`), `log_trace!`..`log_error!` macros, and JSON log capture tests.
+- `src/mcp/`: embedded Streamable HTTP MCP server (`mod.rs`, `helpers.rs`, `schemas.rs`) with tool annotations and `ConnectInfo` preservation.
+- `src/middleware.rs`: request IDs, completion logs, `InProgressGuard`, and cancellation telemetry.
+- `src/openapi.rs` and `docs/openapi/*.md`: `ApiDoc`, embedded Markdown descriptions, and explicit `/api-docs/openapi.json` handler.
+- `src/rate_limit/`: sliding-window per-client limiter (`mod.rs`, `config.rs`, `helpers.rs`) with bounded client buckets and poisoned-mutex recovery.
+- `src/router.rs`: `build_router`, `build_router_with_mcp`, JSON `404` and `405` fallbacks, and middleware ordering.
+- `src/routing/`: public service/item routes (`routes.rs`) and API-key protected admin routes (`admin.rs`).
+- `src/schemas.rs`: OpenAPI-visible request and response types.
+- `src/state.rs`: `AppState` and `SharedState`.
+- `src/status.rs`: `StatusService` using `jiff::Timestamp`, request counters, and env var presence reporting.
+- `src/telemetry.rs`: OpenTelemetry instruments, per-route in-flight `ObservableGauge`, bounded method/status labels, Prometheus rendering, and `shutdown()`.
+- `src/types.rs`: `Environment`, `LogFormat`, `LogLevel`, `Item`, and `ApiKeyExtractor`.
+- `src/utils.rs`: saturating atomic helpers, address parsing, `floor_char_boundary` truncation, and eager fallible `shutdown_signal()`.
+- `src/version.rs` and `build.rs`: compile-time build/Git/deployment metadata (env-first so Docker does not copy `.git/`).
 
-- `src/config.rs` owns `Config`, `RateLimitConfig`, and env var parsing.
-- `src/errors.rs` owns `ConfigError` and the `ApiError` route error type.
-- `src/state.rs` owns `AppState`, the composition root shared with handlers as `SharedState`.
-- `src/status.rs` owns `StatusService`: health checks, request counters, and env var presence reporting.
-  It only reports env var names, never values.
-- `src/router.rs` wires routes, middleware, docs, MCP, and fallback behavior.
-  `build_router` is the HTTP surface,
-  and `build_router_with_mcp` adds `/mcp` on top of it.
-- `src/openapi.rs` owns `ApiDoc` and OpenAPI security metadata.
-- `src/logging.rs` owns logging initialization and metadata-enriched logging macros.
-- `src/middleware.rs` owns request telemetry middleware:
-  request IDs, completion logs, and the `InProgressGuard` drop guard that keeps the in-flight gauge correct
-  when a request future is cancelled.
-- `src/rate_limit/` owns the sliding-window per-client limiter and its middleware.
-- `src/mcp/` owns the embedded MCP server.
-  Tools build internal requests and dispatch them through `build_router` with `oneshot`,
-  so they share validation, rate limits, and metrics with HTTP traffic.
-  When adding an HTTP route, consider adding a matching MCP tool.
-- `src/telemetry.rs` owns OpenTelemetry instruments, OTLP export, and Prometheus rendering.
-- `src/routing/routes.rs` owns public service routes
-  such as `/`, `/health`, `/status`, `/metrics`, `/version`, and item routes.
-- `src/routing/admin.rs` owns API-key protected admin routes.
-- `src/schemas.rs` owns OpenAPI-visible request and response types.
-- `src/types.rs` owns internal domain and runtime types such as `Environment`, `LogLevel`, `Item`, and the auth extractor.
-
-Unit tests stay inline next to the code they exercise,
-for example config parsing, limiter math, and MCP helper validation.
-Route-level behavior is tested in `tests/` through the shared `tests/helpers` harness,
-which drives the router in-process without a TCP listener.
-New routes should get an integration test there,
-and new routes need to be registered in `ApiDoc` so the OpenAPI spec test covers them.
-
-## Layout
-
-```text
-axum-example/
-├── .agents/                # agent commands, rules, and skill links
-├── Cargo.toml              # crate manifest, dependencies, lint settings
-├── Cargo.lock              # locked Rust dependency graph
-├── build.rs                # compile-time version/build metadata exporter
-├── clippy.toml             # crate-local Clippy settings
-├── Dockerfile              # multi-stage build and runtime image
-├── .cargo/config.toml      # cargo aliases
-├── .pre-commit-config.yaml # prek / pre-commit hooks
-├── README.md               # local development and operational notes
-├── common.sh               # shared shell helpers for local scripts
-├── docker-build.sh         # local container build helper
-├── docker-run.sh           # local container run helper
-├── test-routes.sh          # smoke-test script for a running local service
-├── update-crates.sh        # dependency upgrade and pull request helper
-├── src/
-│   ├── lib.rs              # library root, module exports
-│   ├── main.rs             # CLI, logging bootstrap, server bootstrap
-│   ├── config.rs           # Config and RateLimitConfig from env vars
-│   ├── errors.rs           # ConfigError and ApiError
-│   ├── logging.rs          # structured logging macros and setup
-│   ├── middleware.rs       # request telemetry middleware and InProgressGuard
-│   ├── openapi.rs          # OpenAPI metadata and documentation assembly
-│   ├── router.rs           # build_router and build_router_with_mcp
-│   ├── schemas.rs          # OpenAPI-visible request and response types
-│   ├── state.rs            # AppState and SharedState
-│   ├── status.rs           # StatusService for /health and /status
-│   ├── telemetry.rs        # OpenTelemetry instruments, OTLP, Prometheus output
-│   ├── types.rs            # Environment, LogLevel, Item, ApiKeyExtractor
-│   ├── utils.rs            # shared helpers
-│   ├── version.rs          # compile-time constants populated by build.rs
-│   ├── mcp/
-│   │   ├── mod.rs          # MCP server, tools, resources, /mcp service
-│   │   ├── helpers.rs      # path validation, internal requests, tool results
-│   │   └── schemas.rs      # MCP tool parameter and response types
-│   ├── rate_limit/
-│   │   ├── mod.rs          # sliding-window limiter and middleware
-│   │   └── config.rs       # exempt paths and fixed limiter constants
-│   └── routing/
-│       ├── mod.rs          # routing module root
-│       ├── admin.rs        # API-key protected admin routes
-│       └── routes.rs       # public service and item routes
-└── tests/
-    ├── helpers/mod.rs      # TestApp harness and request helpers
-    ├── service_routes.rs   # root, health, status, version, metrics, docs
-    ├── item_routes.rs      # item CRUD and validation
-    ├── admin_routes.rs     # API key handling and admin routes
-    ├── rate_limit.rs       # rate limit headers and 429 responses
-    └── mcp.rs              # MCP initialize, tools, and resources
-```
-
-`build.rs` exports `BUILD_TIME`, `GIT_BRANCH`, `GIT_COMMIT`, `VERSION`, `RUST_VERSION`, and `DEPLOY_TAG`
-as `env!` constants for `version.rs` to pick up.
+Unit tests and inline `proptest!` suites (`failure_persistence: None`) stay next to the code they exercise.
+Integration tests live under `tests/`:
+`service_routes.rs`, `item_routes.rs`, `admin_routes.rs`, `rate_limit.rs`, `mcp.rs`, and `cli.rs`.
+Standalone nightly fuzz targets live in `fuzz/` with their own `Cargo.toml` and `Cargo.lock`.
+Mutation testing configuration lives in `.cargo/mutants.toml` and `mutants.sh`.

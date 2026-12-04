@@ -1,21 +1,13 @@
 ---
 name: commit
-description: Commit completed work in separate, logical units.
+description: Split completed local work in axum-example into clean, logical local commits.
 ---
 
-# Commit work
+# Commit
 
-Inspect the worktree and review the complete diff before committing.
-Identify which changes belong to the current task.
-Leave unrelated or pre-existing changes untouched.
+Read `.agents/rules/pull-requests.md` first.
 
-Split independent changes into separate commits.
-Keep changes that form one coherent feature or fix together.
-Stage only the files or hunks for the logical unit being committed, using explicit paths such as `git add src/mcp`,
-`git add tests/mcp.rs`, or `git add Cargo.toml Cargo.lock`, never `git add -A`, `git add .`, or `git commit -a`.
-Verify the staged diff before creating its commit.
-Repeat for each remaining unit.
-
-Use the message format and prefix rules in `.agents/rules/commit-messages.md`.
-Do not amend existing commits or push changes.
-Never run destructive git commands, such as `git checkout -- <file>`, `git restore`, `git reset --hard`, or `git clean`.
+1. Inspect `git status` and `git diff` to group changes into logical, independently verifiable commits.
+2. Use area prefixes (`api:`, `ci:`, `build:`, `docs:`). Never use `feat:`, `fix:`, `chore:`, or scoped prefixes.
+3. Verify formatting, lints, and tests pass before committing.
+4. Create local commits only. Never push or open a PR unless explicitly instructed.
