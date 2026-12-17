@@ -314,16 +314,24 @@ impl ServerHandler for ExampleMcpServer {
 
 /// Exercise MCP path validation and internal request header filtering on fuzz inputs.
 #[cfg(feature = "fuzzing")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fuzz harness entrypoint unpacks structured fuzzer fields"
+)]
 pub fn fuzz_mcp_validation(
     path_component: &str,
     field_name: &str,
     method_selector: u8,
-    headers: BTreeMap<String, String>,
+    mut headers: BTreeMap<String, String>,
+    trusted_forwarded_for: Option<&str>,
+    peer_ip: Option<[u8; 4]>,
+    peer_port: u16,
     raw_json_body: &str,
 ) {
     let normalised = helpers::normalise_path_component(path_component, field_name);
     if let Ok(cleaned) = &normalised {
         assert_ne!(cleaned, "");
+        assert!(!matches!(cleaned.as_str(), "." | ".."));
         assert!(!cleaned.contains(['/', '\\', '?', '#', '%']));
         assert!(!cleaned.chars().any(|ch| ch.is_control() || ch.is_whitespace()));
     }
@@ -336,10 +344,31 @@ pub fn fuzz_mcp_validation(
     };
     let parsed_body = serde_json::from_str::<serde_json::Value>(raw_json_body).ok();
     let uri = normalised.map_or_else(|_| "/items".to_string(), |segment| format!("/items/{segment}"));
-    if let Ok(request) = helpers::build_internal_request(method, &uri, headers, None, None, parsed_body) {
+    let trusted_xff = trusted_forwarded_for.and_then(|value| axum::http::HeaderValue::from_str(value).ok());
+    let connect_info =
+        peer_ip.map(|octets| axum::extract::ConnectInfo(std::net::SocketAddr::from((octets, peer_port))));
+
+    headers.insert("x-mcp-safe".to_string(), "preserved".to_string());
+    if let Ok(request) =
+        helpers::build_internal_request(method, &uri, headers, trusted_xff.clone(), connect_info, parsed_body)
+    {
         assert!(request.headers().get("authorization").is_none());
         assert!(request.headers().get("cookie").is_none());
-        assert!(request.headers().get("x-forwarded-for").is_none());
+        assert_eq!(request.headers().get("x-forwarded-for"), trusted_xff.as_ref());
+        assert_eq!(
+            request
+                .headers()
+                .get("x-mcp-safe")
+                .and_then(|value| value.to_str().ok()),
+            Some("preserved")
+        );
+        assert_eq!(
+            request
+                .extensions()
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                .map(|info| info.0),
+            connect_info.map(|info| info.0)
+        );
     }
 }
 
