@@ -9,7 +9,12 @@ on:
       fuzz_time:
         description: "Seconds to fuzz each target"
         required: false
-        default: "120"
+        default: "300"
+        type: string
+      jobs:
+        description: "Concurrent libFuzzer worker jobs per target"
+        required: false
+        default: "4"
         type: string
       target:
         description: "Optional single fuzz target name (empty runs all targets)"
@@ -23,6 +28,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -35,6 +41,7 @@ jobs:
   fuzz:
     name: Fuzz Targets
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Check out source repository
         uses: actions/checkout@v7
@@ -52,17 +59,51 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install --locked cargo-fuzz
 
+      - name: Restore previous minimized fuzz corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          latest_run_id=$(gh run list \
+            --workflow fuzz.yml \
+            --branch main \
+            --status success \
+            --limit 1 \
+            --json databaseId \
+            --jq '.[0].databaseId // empty' || true)
+          if [ -z "$latest_run_id" ]; then
+            echo "No prior successful main fuzz run found; starting from tracked seeds."
+            exit 0
+          fi
+          mkdir -p fuzz/corpus
+          if gh run download "$latest_run_id" --name axum-example-fuzz-corpus --dir fuzz/corpus; then
+            echo "Restored minimized fuzz corpus from run $latest_run_id."
+          else
+            echo "No reusable axum-example-fuzz-corpus artifact in run $latest_run_id; starting from tracked seeds."
+          fi
+
       - name: Run fuzz targets
         env:
-          FUZZ_TIME: ${{ inputs.fuzz_time || '120' }}
+          FUZZ_TIME: ${{ inputs.fuzz_time || '300' }}
+          FUZZ_JOBS: ${{ inputs.jobs || '4' }}
           FUZZ_TARGET: ${{ inputs.target || '' }}
         run: |
           set -euo pipefail
-          args=(--require --fuzz-time "$FUZZ_TIME")
+          args=(--require --fuzz-time "$FUZZ_TIME" --jobs "$FUZZ_JOBS" --minimize)
           if [ -n "$FUZZ_TARGET" ]; then
             args+=(--target "$FUZZ_TARGET")
           fi
           ./fuzz.sh "${args[@]}"
+
+      - name: Upload minimized fuzz corpus
+        if: success() && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: axum-example-fuzz-corpus
+          path: fuzz/corpus
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Upload crash artifacts
         if: failure()

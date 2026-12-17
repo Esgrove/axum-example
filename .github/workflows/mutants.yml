@@ -35,7 +35,7 @@ jobs:
   mutants:
     name: Mutants Shard ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -58,6 +58,7 @@ jobs:
 
       - name: Run mutation tests
         env:
+          CARGO_MUTANTS_MINIMUM_TEST_TIMEOUT: "120"
           MUTANTS_FILE: ${{ inputs.file || '' }}
           MUTANTS_PROPTEST_CASES: ${{ inputs.proptest_cases || '16' }}
           MUTANTS_SHARD: ${{ matrix.shard }}/4
