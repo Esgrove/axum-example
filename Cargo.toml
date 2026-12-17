@@ -1,6 +1,6 @@
 [package]
 name = "axum-example"
-version = "0.14.0"
+version = "1.0.0"
 edition = "2024"
 description = "Axum API example"
 authors = ["Esgrove <esgrove@outlook.com>"]
@@ -8,7 +8,7 @@ license = "MIT"
 readme = "README.md"
 repository = "https://github.com/Esgrove/rust-axum-example"
 # Remember to update the Dockerfile too if this changes.
-rust-version = "1.99"
+rust-version = "1.100"
 
 [features]
 # Expose internal fuzzing entrypoints for the standalone `fuzz/` workspace.
@@ -29,24 +29,24 @@ axum = { version = "0.8.9", features = ["http2", "macros"] }
 axum-extra = { version = "0.12.6", features = ["with-rejection"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 dashmap = { version = "6.2.1", features = ["serde", "rayon", "inline"] }
-jiff = { version = "1.0.3", features = ["serde"] }
+jiff = { version = "1.1.1", features = ["serde"] }
 opentelemetry = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["grpc-tonic", "metrics", "internal-logs"] }
 opentelemetry-prometheus = "0.33.1"
 opentelemetry_sdk = "0.33.1"
 prometheus = "0.14.0"
-rand = "0.10.4"
-rmcp = { version = "3.11.0", features = ["server", "macros", "transport-streamable-http-server"] }
+rand = "0.10.5"
+rmcp = { version = "3.15.0", features = ["server", "macros", "transport-streamable-http-server"] }
 schemars = { version = "1.2.3", features = ["derive"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 strum = { version = "0.28.0", features = ["derive"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["macros", "full"] }
+tokio = { version = "1.54.2", features = ["macros", "full"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["timeout", "trace"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
 utoipa = { version = "6.0.0", features = ["axum_extras"] }
 utoipa-rapidoc = { version = "7.0.0", features = ["axum"] }
 utoipa-redoc = { version = "7.0.0", features = ["axum"] }
@@ -58,7 +58,7 @@ utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 http-body-util = "0.1.5"
 opentelemetry_sdk = { version = "0.33.1", features = ["testing"] }
 proptest = "1.12.0"
-tokio = { version = "1.54.1", features = ["full", "test-util"] }
+tokio = { version = "1.54.2", features = ["full", "test-util"] }
 
 [profile.dev]
 incremental = true
