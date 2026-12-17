@@ -1,11 +1,7 @@
 ---
+trigger: glob
 description: Rust style, error handling, strict Clippy lints, and safety rules for axum-example
-globs:
-  - "src/**/*.rs"
-  - "tests/**/*.rs"
-  - "fuzz/**/*.rs"
-  - "build.rs"
-  - "Cargo.toml"
+globs: "src/**/*.rs, tests/**/*.rs, fuzz/**/*.rs, build.rs, Cargo.toml"
 ---
 
 # Rust style

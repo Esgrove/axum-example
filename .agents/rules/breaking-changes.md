@@ -1,4 +1,5 @@
 ---
+trigger: model_decision
 description: Deliberate HTTP, MCP, CLI, config, library, and container contract changes
 ---
 

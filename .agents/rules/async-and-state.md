@@ -1,8 +1,7 @@
 ---
+trigger: glob
 description: Async task ownership, shared state, lock discipline, and test isolation for axum-example
-globs:
-  - "src/**/*.rs"
-  - "tests/**/*.rs"
+globs: "src/**/*.rs, tests/**/*.rs"
 ---
 
 # Async and state

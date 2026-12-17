@@ -1,4 +1,5 @@
 ---
+trigger: model_decision
 description: Commit prefixes, pull request scope, and publication boundaries for axum-example
 ---
 

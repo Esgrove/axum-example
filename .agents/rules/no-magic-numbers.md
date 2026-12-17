@@ -1,9 +1,7 @@
 ---
+trigger: glob
 description: Named constants instead of unexplained magic numbers across Rust and shell code
-globs:
-  - "src/**/*.rs"
-  - "tests/**/*.rs"
-  - "*.sh"
+globs: "src/**/*.rs, tests/**/*.rs, *.sh"
 ---
 
 # Named constants

@@ -1,9 +1,7 @@
 ---
+trigger: glob
 description: Canonical item ordering within Rust source files and impl blocks in axum-example
-globs:
-  - "src/**/*.rs"
-  - "tests/**/*.rs"
-  - "build.rs"
+globs: "src/**/*.rs, tests/**/*.rs, build.rs"
 ---
 
 # Code organization

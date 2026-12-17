@@ -1,4 +1,5 @@
 ---
+trigger: model_decision
 description: Documentation and comment conventions for Rust, shell scripts, workflows, and Markdown
 ---
 
