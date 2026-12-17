@@ -206,7 +206,19 @@ async fn timestamps_in_root_and_status_are_valid_rfc3339() {
         "root timestamp should parse as RFC 3339: {timestamp}"
     );
 
+    let health = app.get("/health").await.json();
+    let health_ts = health["timestamp"].as_str().expect("health timestamp");
+    assert!(
+        health_ts.parse::<jiff::Timestamp>().is_ok(),
+        "health timestamp should parse as RFC 3339: {health_ts}"
+    );
+
     let status = app.get("/status").await.json();
+    let status_ts = status["timestamp"].as_str().expect("status timestamp");
+    assert!(
+        status_ts.parse::<jiff::Timestamp>().is_ok(),
+        "status timestamp should parse as RFC 3339: {status_ts}"
+    );
     let start_iso = status["health"]["checks"]["uptime"]["metrics"]["startTimeISO"]
         .as_str()
         .expect("startTimeISO");

@@ -197,11 +197,15 @@ pub async fn rate_limit_middleware(State(state): State<SharedState>, request: Re
     response
 }
 
-/// Drive a bounded sequence of sliding-window rate-limiter checks and header formatting for fuzzing.
+/// Drive a bounded sequence of sliding-window rate-limiter checks against an independent reference model.
 #[cfg(feature = "fuzzing")]
 pub fn fuzz_rate_limiter_sequence(max_requests: u8, window_ms: u16, max_buckets: u8, steps: &[(u8, u16)]) {
+    const MAX_FUZZ_STEPS: usize = 64;
+    const FUZZ_CLIENT_POOL_SIZE: u8 = 16;
+
     let limit = usize::from(max_requests).max(1);
-    let window = Duration::from_millis(u64::from(window_ms).max(1));
+    let window_ms_u64 = u64::from(window_ms).max(1);
+    let window = Duration::from_millis(window_ms_u64);
     let bucket_cap = usize::from(max_buckets).max(1);
     let limiter = RateLimiter::with_max_client_buckets(
         RateLimitConfig {
@@ -214,18 +218,71 @@ pub fn fuzz_rate_limiter_sequence(max_requests: u8, window_ms: u16, max_buckets:
 
     let origin = Instant::now();
     let mut elapsed_ms = 0_u64;
-    let mut headers = axum::http::HeaderMap::new();
-    for &(client_id, delta_ms) in steps.iter().take(64) {
+    let mut model: HashMap<String, VecDeque<u64>> = HashMap::new();
+
+    for &(client_id, delta_ms) in steps.iter().take(MAX_FUZZ_STEPS) {
         elapsed_ms = elapsed_ms.saturating_add(u64::from(delta_ms));
         let Some(now) = origin.checked_add(Duration::from_millis(elapsed_ms)) else {
             break;
         };
-        let key = format!("c-{}", client_id % 16);
+        let key = format!("c-{}", client_id % FUZZ_CLIENT_POOL_SIZE);
         let decision = limiter.check(&key, now);
-        assert!(decision.remaining <= limit);
+
+        if !model.contains_key(&key) && model.len() >= bucket_cap {
+            model.retain(|_, entries| {
+                while entries
+                    .front()
+                    .is_some_and(|&ts| elapsed_ms.saturating_sub(ts) >= window_ms_u64)
+                {
+                    entries.pop_front();
+                }
+                !entries.is_empty()
+            });
+        }
+
+        assert_eq!(decision.limit, limit);
+        assert!(decision.reset_after <= window);
         assert!(limiter.tracked_clients() <= bucket_cap);
-        let _ = helpers::ceiling_seconds(decision.reset_after);
+
+        let capped = !model.contains_key(&key) && model.len() >= bucket_cap;
+        if capped {
+            assert!(!decision.allowed);
+            assert_eq!(decision.remaining, 0);
+            assert_eq!(decision.reset_after, window);
+        } else {
+            let entries = model.entry(key).or_default();
+            while entries
+                .front()
+                .is_some_and(|&ts| elapsed_ms.saturating_sub(ts) >= window_ms_u64)
+            {
+                entries.pop_front();
+            }
+            if entries.len() < limit {
+                entries.push_back(elapsed_ms);
+                assert!(decision.allowed);
+                assert_eq!(decision.remaining, limit.saturating_sub(entries.len()));
+            } else {
+                assert!(!decision.allowed);
+                assert_eq!(decision.remaining, 0);
+            }
+        }
+
+        let mut headers = axum::http::HeaderMap::new();
         insert_rate_limit_headers(&mut headers, decision);
+        assert!(headers.contains_key("ratelimit-limit"));
+        assert!(headers.contains_key("ratelimit-remaining"));
+        assert!(headers.contains_key("ratelimit-reset"));
+        if decision.allowed {
+            assert!(headers.get(axum::http::header::RETRY_AFTER).is_none());
+        } else {
+            let retry_seconds = headers
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+            assert!(retry_seconds >= 1);
+            assert_eq!(retry_seconds, helpers::ceiling_seconds(decision.reset_after).max(1));
+        }
     }
 }
 
@@ -275,6 +332,34 @@ mod tests {
         assert!(!rejected.allowed);
         assert_eq!(rejected.reset_after, Duration::from_secs(6));
         assert!(limiter.check("client", start + Duration::from_secs(10)).allowed);
+    }
+
+    #[test]
+    fn maybe_sweep_waits_for_sweep_interval_before_pruning_expired_buckets() {
+        let limiter = limiter(5, Duration::from_secs(1));
+        let start = Instant::now();
+        assert!(limiter.check("expired-client", start).allowed);
+
+        let after_expiry = start + Duration::from_secs(2);
+        // Second call is well below `SWEEP_INTERVAL`, so the expired bucket stays until the interval hits.
+        assert!(limiter.check("active-client", after_expiry).allowed);
+        assert_eq!(
+            limiter.tracked_clients(),
+            2,
+            "must not sweep before SWEEP_INTERVAL is reached"
+        );
+
+        // Advance counter to one before the threshold and confirm the next check triggers the sweep.
+        limiter
+            .ops_since_sweep
+            .store(SWEEP_INTERVAL.saturating_sub(1), Ordering::Relaxed);
+        assert!(limiter.check("active-client", after_expiry).allowed);
+        assert_eq!(
+            limiter.tracked_clients(),
+            1,
+            "expired bucket must be removed once SWEEP_INTERVAL is reached"
+        );
+        assert_eq!(limiter.ops_since_sweep.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -443,6 +528,113 @@ mod tests {
                     }
                     prop_assert!(limiter.tracked_clients() <= max_buckets);
                 }
+            }
+
+            #[test]
+            fn prop_retry_after_header_delay_always_allows_next_request(
+                window_ms in 1_u64..=120_000,
+                limit in 1_usize..=20,
+                deltas_ms in prop::collection::vec(0_u64..=5_000, 1..=40),
+            ) {
+                let window = Duration::from_millis(window_ms);
+                let limiter = limiter(limit, window);
+                let mut clock = Instant::now();
+
+                for delta_ms in deltas_ms {
+                    clock = clock
+                        .checked_add(Duration::from_millis(delta_ms))
+                        .expect("clock addition fits Instant");
+                    let decision = limiter.check("client", clock);
+                    if !decision.allowed {
+                        let mut headers = axum::http::HeaderMap::new();
+                        insert_rate_limit_headers(&mut headers, decision);
+                        let advertised_seconds: u64 = headers[axum::http::header::RETRY_AFTER]
+                            .to_str()
+                            .expect("ascii retry-after")
+                            .parse()
+                            .expect("integer retry-after");
+                        prop_assert!(advertised_seconds >= 1);
+
+                        let retry_clock = clock
+                            .checked_add(Duration::from_secs(advertised_seconds))
+                            .expect("retry clock fits Instant");
+                        let retry_decision = limiter.check("client", retry_clock);
+                        prop_assert!(
+                            retry_decision.allowed,
+                            "retry after advertised Retry-After={advertised_seconds}s must succeed"
+                        );
+                        clock = retry_clock;
+                    }
+                }
+            }
+
+            #[test]
+            fn prop_periodic_sweep_preserves_unexpired_and_drops_expired_buckets(
+                window_secs in 5_u64..=60,
+                active_clients in 1_usize..=8,
+                expired_clients in 1_usize..=16,
+                extra_ops in 1_u64..=50,
+            ) {
+                let max_requests = 10_usize;
+                let window = Duration::from_secs(window_secs);
+                let limiter = limiter(max_requests, window);
+                let start = Instant::now();
+
+                for index in 0..expired_clients {
+                    let decision = limiter.check(&format!("expired-{index}"), start);
+                    prop_assert!(decision.allowed);
+                }
+
+                let after_expiry = start
+                    .checked_add(window)
+                    .and_then(|instant| instant.checked_add(Duration::from_secs(1)))
+                    .expect("after-expiry instant fits");
+
+                let mut expected_active: HashMap<String, Vec<Instant>> = HashMap::new();
+                for index in 0..active_clients {
+                    let key = format!("active-{index}");
+                    let timestamp = after_expiry
+                        .checked_add(Duration::from_millis(u64::try_from(index).unwrap_or(0)))
+                        .expect("active instant fits");
+                    prop_assert!(limiter.check(&key, timestamp).allowed);
+                    expected_active.entry(key).or_default().push(timestamp);
+                }
+
+                let target_ops = SWEEP_INTERVAL.saturating_add(extra_ops);
+                let mut ops = u64::try_from(expired_clients.saturating_add(active_clients)).unwrap_or(0);
+                let sweep_time = after_expiry
+                    .checked_add(Duration::from_secs(1))
+                    .expect("sweep instant fits");
+                while ops < target_ops {
+                    let decision = limiter.check("active-0", sweep_time);
+                    if decision.allowed {
+                        expected_active
+                            .entry("active-0".to_string())
+                            .or_default()
+                            .push(sweep_time);
+                    }
+                    ops = ops.saturating_add(1);
+                }
+
+                let (expired_remaining, actual_active) = {
+                    let buckets = limiter.buckets.lock().expect("buckets lock");
+                    let expired_remaining = (0..expired_clients)
+                        .filter(|index| buckets.contains_key(&format!("expired-{index}")))
+                        .count();
+                    let actual_active: HashMap<String, Vec<Instant>> = (0..active_clients)
+                        .filter_map(|index| {
+                            let key = format!("active-{index}");
+                            buckets
+                                .get(&key)
+                                .map(|entries| (key, entries.iter().copied().collect()))
+                        })
+                        .collect();
+                    drop(buckets);
+                    (expired_remaining, actual_active)
+                };
+
+                prop_assert_eq!(expired_remaining, 0);
+                prop_assert_eq!(&actual_active, &expected_active);
             }
         }
     }

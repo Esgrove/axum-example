@@ -79,3 +79,14 @@ impl Default for AppState {
         Self::new(Config::default())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_from_env_builds_shared_state() {
+        let state = AppState::new_from_env().expect("state from process env");
+        assert!(state.db.is_empty());
+    }
+}

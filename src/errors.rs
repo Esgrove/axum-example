@@ -212,16 +212,39 @@ mod tests {
 
     #[tokio::test]
     async fn json_rejection_keeps_status_and_kind() {
-        let request = axum::http::Request::builder()
+        let syntax_request = axum::http::Request::builder()
             .header("content-type", "application/json")
             .body(Body::from(r#"{"name":"broken",}"#))
-            .expect("request should build");
-        let rejection = Json::<Value>::from_request(request, &())
+            .expect("syntax request should build");
+        let syntax_rejection = Json::<Value>::from_request(syntax_request, &())
             .await
             .expect_err("malformed JSON should reject");
-        let response = ApiError::from(rejection).into_response();
+        let syntax_response = ApiError::from(syntax_rejection).into_response();
+        assert_eq!(syntax_response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(syntax_response).await["error"], "JsonSyntaxError");
 
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(response_json(response).await["error"], "JsonSyntaxError");
+        let data_request = axum::http::Request::builder()
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"id":1234}"#))
+            .expect("data request should build");
+        let data_rejection = Json::<crate::schemas::CreateItem>::from_request(data_request, &())
+            .await
+            .expect_err("missing required field should reject");
+        let data_response = ApiError::from(data_rejection).into_response();
+        assert_eq!(data_response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(response_json(data_response).await["error"], "JsonDataError");
+
+        let missing_ct_request = axum::http::Request::builder()
+            .body(Body::from(r#"{"name":"esgrove"}"#))
+            .expect("missing content-type request should build");
+        let missing_ct_rejection = Json::<Value>::from_request(missing_ct_request, &())
+            .await
+            .expect_err("missing JSON content type should reject");
+        let missing_ct_response = ApiError::from(missing_ct_rejection).into_response();
+        assert_eq!(missing_ct_response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(
+            response_json(missing_ct_response).await["error"],
+            "MissingJsonContentType"
+        );
     }
 }

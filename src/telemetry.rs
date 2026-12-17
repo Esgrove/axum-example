@@ -387,7 +387,7 @@ pub fn normalized_method(method: &str) -> &'static str {
 }
 
 /// Detect explicit OTLP endpoint configuration using an injectable environment lookup.
-fn otlp_metrics_enabled(read_variable: impl Fn(&str) -> Option<String>) -> bool {
+pub fn otlp_metrics_enabled(read_variable: impl Fn(&str) -> Option<String>) -> bool {
     [
         OTEL_EXPORTER_OTLP_METRICS_ENDPOINT_ENV_VAR,
         OTEL_EXPORTER_OTLP_ENDPOINT_ENV_VAR,
@@ -520,11 +520,53 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::metrics::data::ResourceMetrics;
+    use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
+    use opentelemetry_sdk::metrics::{PeriodicReader, Temporality};
+
     use super::test_support::{
         first_u64_attributes, metric_named, metrics_named, route_gauge_values, string_attribute, test_metrics,
         test_telemetry, u64_attribute_sets,
     };
     use super::*;
+
+    /// Test exporter that blocks shutdown until released, verifying [`Telemetry::drop`] runs off-thread.
+    #[derive(Debug)]
+    struct GatedShutdownExporter {
+        release_rx: Mutex<mpsc::Receiver<()>>,
+        finished_tx: Mutex<Option<mpsc::Sender<bool>>>,
+    }
+
+    impl PushMetricExporter for GatedShutdownExporter {
+        fn export(&self, _metrics: &ResourceMetrics) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+            std::future::ready(Ok(()))
+        }
+
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+            let released = self
+                .release_rx
+                .lock()
+                .expect("release lock")
+                .recv_timeout(Duration::from_millis(500))
+                .is_ok();
+            let finished_tx = self.finished_tx.lock().expect("finished lock").take();
+            if let Some(tx) = finished_tx {
+                let _ = tx.send(released);
+            }
+            Ok(())
+        }
+
+        fn temporality(&self) -> Temporality {
+            Temporality::Cumulative
+        }
+    }
 
     #[test]
     fn endpoint_configuration_is_explicit_and_ignores_blanks() {
@@ -538,6 +580,17 @@ mod tests {
                 |name| (name == endpoint).then(|| "http://localhost:4317".to_string())
             ));
         }
+    }
+
+    #[test]
+    fn from_env_records_requested_deployment_environment_in_prometheus_output() {
+        let telemetry = Telemetry::from_env(Environment::Production).expect("telemetry from env");
+        telemetry.metrics().record_request_started("/health", "GET");
+        let (body, _) = telemetry.render_prometheus().expect("metrics render");
+        assert!(
+            body.contains("deployment_environment_name=\"PRODUCTION\""),
+            "expected PRODUCTION deployment environment in metrics: {body}"
+        );
     }
 
     #[tokio::test]
@@ -571,6 +624,37 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn drop_offloads_provider_shutdown_without_blocking_caller_thread() {
+        let (release_tx, release_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let exporter = GatedShutdownExporter {
+            release_rx: Mutex::new(release_rx),
+            finished_tx: Mutex::new(Some(finished_tx)),
+        };
+        let provider = SdkMeterProvider::builder()
+            .with_reader(PeriodicReader::builder(exporter).build())
+            .build();
+        let metrics = Arc::new(TelemetryMetrics::new(&provider.meter(INSTRUMENTATION_SCOPE)));
+        let telemetry = Telemetry {
+            provider: Mutex::new(Some(provider)),
+            registry: Registry::new(),
+            metrics,
+        };
+
+        drop(telemetry);
+        // Only reached after `drop(telemetry)` returns; synchronous drop would time out waiting for this signal.
+        release_tx.send(()).expect("release background shutdown");
+
+        let released_after_drop_returned = finished_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("background shutdown must complete");
+        assert!(
+            released_after_drop_returned,
+            "Telemetry::drop must offload provider shutdown to a background thread without blocking drop"
+        );
     }
 
     #[test]

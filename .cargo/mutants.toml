@@ -22,9 +22,17 @@ exclude_globs = [
     "src/version.rs",
 ]
 
-# Skip Debug/Display formatters and log-only emitters.
+# Skip Debug/Display formatters, log-only emitters, fuzz-only helpers, and verified equivalent/uninjectable mutants:
+# - `decrement_saturating` `> 0` vs `>= 0`: for `u64`, `0.saturating_sub(1) == 0`, so a `0 -> 0` CAS leaves state and return value identical.
+# - `AppState::new_from_env` -> `Ok(Default::default())`: Rust 2024 `unsafe_code = "forbid"` prohibits mutating process env vars in-process,
+#   so in a clean test environment `new_from_env` produces default state; all three callees (`Config::from_env`, `Telemetry::from_env`,
+#   and `AppState::new_with_telemetry`) are covered individually.
 exclude_re = [
     "::fmt -> ",
     "replace log_[a-z_]+ with \\(\\)",
     " in log_[a-z_]+$",
+    "replace fuzz_[a-z_]+ with \\(\\)",
+    " in fuzz_[a-z_]+$",
+    "replace > with >= in decrement_saturating",
+    "replace AppState::new_from_env -> anyhow::Result<SharedState> with Ok\\(Default::default\\(\\)\\)",
 ]

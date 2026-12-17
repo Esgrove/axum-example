@@ -301,7 +301,7 @@ mod tests {
         assert!(error.message.contains("invalid request header value"));
     }
 
-    /// Assert a JSON body sets the JSON content type.
+    /// Assert a JSON body sets the JSON content type only when the caller did not supply one.
     #[test]
     fn build_internal_request_sets_json_content_type() {
         let request = build_internal_request(
@@ -317,6 +317,21 @@ mod tests {
         assert_eq!(
             request.headers().get(CONTENT_TYPE).expect("content type"),
             "application/json"
+        );
+
+        let custom_headers = BTreeMap::from([("content-type".to_string(), "application/merge-patch+json".to_string())]);
+        let custom_request = build_internal_request(
+            HttpMethod::Post,
+            "/items",
+            custom_headers,
+            None,
+            None,
+            Some(json!({"name": "esgrove"})),
+        )
+        .expect("request with explicit content type");
+        assert_eq!(
+            custom_request.headers().get(CONTENT_TYPE).expect("custom content type"),
+            "application/merge-patch+json"
         );
     }
 
@@ -376,6 +391,24 @@ mod tests {
         assert!(!tool.success);
         assert!(tool.body_json.is_none());
         assert_eq!(tool.body_text.as_deref(), Some("service unavailable"));
+    }
+
+    /// Assert an empty non-JSON response omits body text while still preserving response headers.
+    #[tokio::test]
+    async fn response_to_tool_response_omits_text_for_empty_body_and_preserves_headers() {
+        let response = axum::response::Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header("x-trace", "trace-123")
+            .body(Body::empty())
+            .expect("empty response builds");
+
+        let tool = response_to_tool_response(response).await.expect("tool response");
+
+        assert_eq!(tool.status, 204);
+        assert!(tool.success);
+        assert!(tool.body_json.is_none());
+        assert!(tool.body_text.is_none());
+        assert_eq!(tool.headers.get("x-trace").map(String::as_str), Some("trace-123"));
     }
 
     /// Assert bodies at `MCP_RESPONSE_BODY_LIMIT` succeed while bodies 1 byte larger fail.

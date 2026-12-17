@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde_json::json;
@@ -125,23 +125,7 @@ impl StatusService {
     /// The metrics contain the uptime breakdown and the start timestamp.
     #[must_use]
     pub fn check_uptime(&self) -> HealthCheck {
-        let uptime_ms = duration_millis(self.start_time.elapsed());
-        let uptime_sec = uptime_ms / MILLISECONDS_PER_SECOND;
-        let uptime_min = uptime_sec / SECONDS_PER_MINUTE;
-        let uptime_hours = uptime_min / MINUTES_PER_HOUR;
-        let uptime_days = uptime_hours / HOURS_PER_DAY;
-        HealthCheck {
-            healthy: true,
-            status: "ok".to_string(),
-            metrics: json!({
-                "uptimeMs": uptime_ms,
-                "uptimeSec": uptime_sec,
-                "uptimeMin": uptime_min,
-                "uptimeHours": uptime_hours,
-                "uptimeDays": uptime_days,
-                "startTimeISO": format!("{:.3}", self.start_time_utc),
-            }),
-        }
+        Self::uptime_health_check(self.start_time.elapsed(), self.start_time_utc)
     }
 
     /// Item store check.
@@ -188,6 +172,27 @@ impl StatusService {
             environment_variables: env_var_status(read_environment_variable),
         }
     }
+
+    /// Build the uptime [`HealthCheck`] payload from an explicit elapsed duration and UTC start timestamp.
+    fn uptime_health_check(elapsed: Duration, start_time_utc: Timestamp) -> HealthCheck {
+        let uptime_ms = duration_millis(elapsed);
+        let uptime_sec = uptime_ms / MILLISECONDS_PER_SECOND;
+        let uptime_min = uptime_sec / SECONDS_PER_MINUTE;
+        let uptime_hours = uptime_min / MINUTES_PER_HOUR;
+        let uptime_days = uptime_hours / HOURS_PER_DAY;
+        HealthCheck {
+            healthy: true,
+            status: "ok".to_string(),
+            metrics: json!({
+                "uptimeMs": uptime_ms,
+                "uptimeSec": uptime_sec,
+                "uptimeMin": uptime_min,
+                "uptimeHours": uptime_hours,
+                "uptimeDays": uptime_days,
+                "startTimeISO": format!("{:.3}", start_time_utc),
+            }),
+        }
+    }
 }
 
 /// Map a health summary to the overall verdict.
@@ -227,8 +232,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uptime_health_check_computes_exact_multi_day_breakdown() {
+        let start_time_utc: Timestamp = "2026-01-02T03:04:05.678Z"
+            .parse()
+            .expect("fixed RFC 3339 timestamp should parse");
+        // 2 days, 3 hours, 4 minutes, 5 seconds, 678 milliseconds.
+        let elapsed = Duration::from_secs(2 * 86_400 + 3 * 3_600 + 4 * 60 + 5) + Duration::from_millis(678);
+        let check = StatusService::uptime_health_check(elapsed, start_time_utc);
+
+        assert!(check.healthy);
+        assert_eq!(check.status, "ok");
+        assert_eq!(check.metrics["uptimeMs"], 183_845_678);
+        assert_eq!(check.metrics["uptimeSec"], 183_845);
+        assert_eq!(check.metrics["uptimeMin"], 3_064);
+        assert_eq!(check.metrics["uptimeHours"], 51);
+        assert_eq!(check.metrics["uptimeDays"], 2);
+        assert_eq!(check.metrics["startTimeISO"], "2026-01-02T03:04:05.678Z");
+    }
+
+    #[test]
     fn uptime_check_is_healthy_with_breakdown_fields() {
-        let check = StatusService::new().check_uptime();
+        let service = StatusService::new();
+        assert!(service.uptime_seconds() <= 5);
+        let check = service.check_uptime();
         assert!(check.healthy);
         for key in [
             "uptimeMs",
@@ -240,6 +266,24 @@ mod tests {
         ] {
             assert!(check.metrics.get(key).is_some(), "missing key {key}");
         }
+    }
+
+    #[test]
+    fn health_status_reports_unhealthy_when_overall_is_false() {
+        let unhealthy = HealthSummary {
+            overall: false,
+            checks: BTreeMap::new(),
+        };
+        assert_eq!(health_status(&unhealthy), HealthStatus::Unhealthy);
+    }
+
+    #[test]
+    fn now_rfc3339_returns_parseable_rfc3339_timestamp() {
+        let timestamp = now_rfc3339();
+        assert!(
+            timestamp.parse::<Timestamp>().is_ok(),
+            "now_rfc3339 should return RFC 3339 text: {timestamp:?}"
+        );
     }
 
     #[test]

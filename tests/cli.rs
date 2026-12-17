@@ -9,7 +9,17 @@
 //! Each test runs the compiled binary with a scrubbed environment so host shell
 //! variables cannot influence flag parsing or startup validation.
 
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Upper bound on how long a CLI invocation may run before being terminated as hung.
+///
+/// Leaves headroom for first-run binary verification on busy runners while still failing fast
+/// before `cargo-nextest` hits its per-mutant timeout.
+const CLI_EXIT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Interval between non-blocking child exit checks in [`run_binary`].
+const CLI_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Build a command targeting the compiled `axum-example` binary with a cleared environment.
 fn binary_command() -> Command {
@@ -19,13 +29,35 @@ fn binary_command() -> Command {
 }
 
 /// Run the binary with the supplied arguments and environment overrides and return its output.
+///
+/// Enforces [`CLI_EXIT_TIMEOUT`] so a regression or mutant that starts the server instead of exiting
+/// fails fast rather than hanging until the test runner times out.
 fn run_binary(args: &[&str], env_vars: &[(&str, &str)]) -> Output {
     let mut command = binary_command();
-    command.args(args);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for (key, value) in env_vars {
         command.env(key, value);
     }
-    command.output().expect("axum-example binary should execute")
+    let mut child = command.spawn().expect("axum-example binary should spawn");
+    let start = Instant::now();
+    loop {
+        if child.try_wait().expect("poll child status").is_some() {
+            return child.wait_with_output().expect("collect binary output");
+        }
+        if start.elapsed() >= CLI_EXIT_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "axum-example binary did not exit within {}s for args {args:?}",
+                CLI_EXIT_TIMEOUT.as_secs()
+            );
+        }
+        thread::sleep(CLI_POLL_INTERVAL);
+    }
 }
 
 #[test]

@@ -12,7 +12,10 @@
 
 mod helpers;
 
+use std::net::SocketAddr;
+
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 
@@ -250,6 +253,56 @@ async fn tool_calls_share_the_rate_limiter_with_http_traffic() {
     .await;
     assert!(call_failed(&second));
     assert_eq!(structured(&second)["status"], 429);
+
+    let other_client = rpc_from(
+        &app,
+        Some("203.0.113.51"),
+        4,
+        "tools/call",
+        json!({ "name": "version", "arguments": {} }),
+    )
+    .await;
+    assert!(
+        !call_failed(&other_client),
+        "distinct X-Forwarded-For clients must use separate rate-limit buckets"
+    );
+}
+
+#[tokio::test]
+async fn tool_calls_fall_back_to_peer_connect_info_when_forwarded_for_is_absent() {
+    let app = TestApp::with_config(axum_example::Config {
+        rate_limit: axum_example::RateLimitConfig {
+            enabled: true,
+            max_requests: 1,
+            window: std::time::Duration::from_mins(1),
+        },
+        ..axum_example::Config::default()
+    });
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "version", "arguments": {} }
+    });
+
+    let first_peer = SocketAddr::from(([198, 51, 100, 10], 4000));
+    let second_peer = SocketAddr::from(([198, 51, 100, 11], 4001));
+
+    let mut initial_request = mcp_request(&body, None);
+    initial_request.extensions_mut().insert(ConnectInfo(first_peer));
+    let initial_response = parse_mcp_response(&app.send(initial_request).await.body);
+    assert!(!call_failed(&initial_response));
+
+    let mut limited_request = mcp_request(&body, None);
+    limited_request.extensions_mut().insert(ConnectInfo(first_peer));
+    let limited_response = parse_mcp_response(&app.send(limited_request).await.body);
+    assert!(call_failed(&limited_response));
+    assert_eq!(structured(&limited_response)["status"], 429);
+
+    let mut other_peer_request = mcp_request(&body, None);
+    other_peer_request.extensions_mut().insert(ConnectInfo(second_peer));
+    let other_peer_response = parse_mcp_response(&app.send(other_peer_request).await.body);
+    assert!(!call_failed(&other_peer_response));
 }
 
 #[tokio::test]
@@ -278,7 +331,21 @@ async fn resources_list_and_read() {
     let metadata: Value = serde_json::from_str(text).expect("metadata JSON");
     assert_eq!(metadata["mcpEndpoint"], "/mcp");
 
-    let unknown = rpc(&app, 4, "resources/read", json!({ "uri": "axum-example://nope" })).await;
+    let read_openapi = rpc(
+        &app,
+        4,
+        "resources/read",
+        json!({ "uri": "axum-example://openapi.json" }),
+    )
+    .await;
+    let openapi_text = read_openapi["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("openapi resource text");
+    let openapi: Value = serde_json::from_str(openapi_text).expect("openapi JSON");
+    assert!(openapi["openapi"].as_str().is_some_and(|v| v.starts_with("3.")));
+    assert!(openapi["paths"]["/health"].is_object());
+
+    let unknown = rpc(&app, 5, "resources/read", json!({ "uri": "axum-example://nope" })).await;
     assert!(unknown.get("error").is_some());
 }
 

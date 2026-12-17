@@ -28,7 +28,7 @@ use crate::utils::duration_millis;
 pub static REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 
 /// Longest accepted client-supplied request id, in bytes.
-const MAX_REQUEST_ID_LEN: usize = 128;
+pub const MAX_REQUEST_ID_LEN: usize = 128;
 
 /// Owns one in-flight request slot.
 ///
@@ -190,12 +190,27 @@ mod tests {
     }
 
     #[test]
-    fn ensure_request_id_keeps_valid_ids_and_replaces_oversized_ones() {
+    fn ensure_request_id_keeps_valid_ids_and_replaces_oversized_or_empty_ones() {
         let mut request = Request::builder()
             .header("x-request-id", "client-id")
             .body(Body::empty())
             .unwrap();
         assert_eq!(ensure_request_id(&mut request), "client-id");
+
+        let exact_limit = "x".repeat(MAX_REQUEST_ID_LEN);
+        let mut request = Request::builder()
+            .header("x-request-id", &exact_limit)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(ensure_request_id(&mut request), exact_limit.as_str());
+
+        let mut request = Request::builder()
+            .header("x-request-id", "")
+            .body(Body::empty())
+            .unwrap();
+        let empty_replacement = ensure_request_id(&mut request);
+        assert_eq!(empty_replacement.len(), 32);
+        assert_eq!(request.headers()["x-request-id"], empty_replacement);
 
         let mut request = Request::builder()
             .header("x-request-id", "x".repeat(MAX_REQUEST_ID_LEN + 1))
@@ -204,6 +219,33 @@ mod tests {
         let id = ensure_request_id(&mut request);
         assert_eq!(id.len(), 32);
         assert_eq!(request.headers()["x-request-id"], id);
+    }
+
+    #[tokio::test]
+    async fn completed_request_releases_in_flight_gauge_without_recording_cancellation() {
+        let (telemetry, exporter) = test_telemetry();
+        let state = Arc::new(AppState::new_with_telemetry(
+            crate::config::Config::default(),
+            telemetry,
+        ));
+        let app = Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .layer(from_fn_with_state(state.clone(), request_telemetry_middleware));
+
+        let request = Request::builder().uri("/health").body(Body::empty()).unwrap();
+        let response = app.oneshot(request).await.expect("response");
+        assert!(response.headers().contains_key(&REQUEST_ID_HEADER));
+
+        let counters = state.status.counters();
+        assert_eq!(counters.total, 1);
+        assert_eq!(counters.in_progress, 0);
+
+        state.telemetry.shutdown().await.expect("flush telemetry");
+        let resource_metrics = exporter.get_finished_metrics().expect("exported metrics");
+        assert!(
+            metrics_named(&resource_metrics, "axum_example_http_requests_cancelled_total").is_empty(),
+            "completed request must not record cancellation"
+        );
     }
 
     #[tokio::test]
