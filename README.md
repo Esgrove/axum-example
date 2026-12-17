@@ -219,14 +219,21 @@ Integration tests live in `tests/`:
 ### Fuzzing
 
 Coverage-guided fuzz targets live in the standalone `fuzz/` workspace
-(enabled via the opt-in `fuzzing` feature).
+(enabled via the opt-in `fuzzing` feature) with per-target libFuzzer dictionaries under `fuzz/dictionaries/`
+and seed corpora under `fuzz/seeds/`.
 See [`fuzz/README.md`](fuzz/README.md) for details:
 
 ```shell
 rustup toolchain install nightly
 cargo install --locked cargo-fuzz
 ./fuzz.sh --require --fuzz-time 30
+./fuzz.sh --require --fuzz-time 60 --jobs 4 --minimize
 ```
+
+A scheduled weekly and manual GitHub Actions workflow (`.github/workflows/fuzz.yml`)
+runs every target on `ubuntu-latest` with 4 workers and `--minimize`,
+restores the latest `main` `axum-example-fuzz-corpus` artifact before fuzzing,
+and uploads the minimized corpus with 30-day retention on clean `main` runs.
 
 ### Mutation testing
 
@@ -237,6 +244,13 @@ cargo install --locked cargo-mutants cargo-nextest
 ./mutants.sh --list
 ./mutants.sh --require --in-diff main
 ```
+
+Shards are zero-based (`0/4` through `3/4`).
+A scheduled weekly and manual sharded GitHub Actions workflow (`.github/workflows/mutants.yml`)
+runs the full configured suite across four shards with a 120-minute job timeout per shard
+and `CARGO_MUTANTS_MINIMUM_TEST_TIMEOUT=120`
+(preserving automatic scaling above 120 seconds while keeping the local 30-second floor in `.cargo/mutants.toml`),
+and uploads `mutants.out` summary artifacts (`missed.txt`, `timeout.txt`, and `outcomes.json`) for inspection.
 
 ### Coverage
 
